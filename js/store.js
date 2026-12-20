@@ -9,68 +9,29 @@ const TABLES = ['trips', 'activities', 'plan_items', 'day_meta', 'change_log'];
 
 /* ------------------------------------------------------------------ */
 class LocalBackend {
-  // Testmodus: bildet Rollen wie die Datenbank nach. Die Person ist pro Browser-Tab (sessionStorage) eindeutig,
-  // die Daten liegen gemeinsam in localStorage.
-  constructor() { this.mode = 'local'; this.key = 'atp-local-v1'; this.caps = { v2: true, roles: true }; }
-  get me() {
-    let u = sessionStorage.getItem('atp-local-uid');
-    if (!u) { u = uid(); sessionStorage.setItem('atp-local-uid', u); }
-    return u;
-  }
-  read() {
-    let d; try { d = JSON.parse(localStorage.getItem(this.key)); } catch { d = null; }
-    if (d && !d.members) {                                   // ältere Testdaten: aktuelle Person wird Administrator
-      d.members = [{ uid: this.me, name: '', role: 'admin', joined_at: new Date().toISOString() }];
-      d.invites = { editor: { code: d.trip.invite_code || this.token(), active: true, created_at: new Date().toISOString() },
-                    viewer: { code: this.token(), active: true, created_at: new Date().toISOString() } };
-      delete d.trip.invite_code;
-      this.write(d);
-    }
-    return d;
-  }
+  constructor() { this.mode = 'local'; this.key = 'atp-local-v1'; }
+  read() { try { return JSON.parse(localStorage.getItem(this.key)); } catch { return null; } }
   write(d) { localStorage.setItem(this.key, JSON.stringify(d)); }
-  token() { return (uid() + uid()).replace(/-/g, '').slice(0, 32); }
-  member(d) { return d && d.members.find(m => m.uid === this.me); }
-  need(d, admin) {
-    const m = this.member(d);
-    if (!m) throw new Error('Kein Zugriff');
-    if (admin ? m.role !== 'admin' : m.role === 'viewer') throw new Error(admin ? 'Nur der Administrator darf das.' : 'Keine Berechtigung');
-    return m;
-  }
   async init() {}
   async createTrip(name, start) {
-    const now = new Date().toISOString();
-    const trip = { id: uid(), name, start_date: start, num_days: 3, version: 1, updated_at: now };
-    this.write({ trip, activities: [], plan_items: [], day_meta: [], change_log: [],
-      members: [{ uid: this.me, name: '', role: 'admin', joined_at: now }],
-      invites: { editor: { code: this.token(), active: true, created_at: now }, viewer: { code: this.token(), active: true, created_at: now } } });
+    const trip = { id: uid(), name, start_date: start, num_days: 3, version: 1,
+      invite_code: uid().replace(/-/g, '').slice(0, 12), updated_at: new Date().toISOString() };
+    this.write({ trip, activities: [], plan_items: [], day_meta: [], change_log: [] });
     return trip;
   }
   async joinTrip(code) {
-    const d = this.read(), c = String(code).trim().toLowerCase();
-    const inv = d && ['editor', 'viewer'].map(r => [r, d.invites[r]]).find(([, i]) => i && i.active && i.code === c);
-    if (!inv) throw new Error(d ? 'Einladungslink ungültig oder deaktiviert' : 'Reise nicht gefunden. Im lokalen Testmodus gibt es nur Reisen aus diesem Browser.');
-    const m = this.member(d);
-    if (!m) d.members.push({ uid: this.me, name: '', role: inv[0], joined_at: new Date().toISOString() });
-    else if (m.role === 'viewer' && inv[0] === 'editor') m.role = 'editor';
-    this.write(d);
-    return d.trip;
-  }
-  async openTrip(id) {
     const d = this.read();
-    if (!d || d.trip.id !== id || !this.member(d)) throw new Error('Kein Zugriff');
-    return d.trip;
+    if (d && d.trip.invite_code === String(code).trim().toLowerCase()) return d.trip;
+    throw new Error('Reise nicht gefunden. Im lokalen Testmodus gibt es nur Reisen aus diesem Browser.');
   }
-  async myRole() { const m = this.member(this.read()); if (!m) throw new Error('Kein Zugriff'); return m.role; }
   async loadAll() {
     const d = this.read();
-    const m = this.member(d); if (!m) throw new Error('Kein Zugriff');
-    return { trip: d.trip, activities: d.activities, plan_items: d.plan_items, day_meta: d.day_meta, change_log: d.change_log, role: m.role };
+    return { trip: d.trip, activities: d.activities, plan_items: d.plan_items, day_meta: d.day_meta, change_log: d.change_log };
   }
-  async setMemberName(_t, name) { const d = this.read(), m = this.member(d); if (m) { m.name = name; this.write(d); } }
+  caps = { v2: true };
+  async setMemberName() {}
   async deleteDay(_tripId, date, deleteItems) {
     const d = this.read(), t = d.trip;
-    this.need(d);
     const idx = Math.round((new Date(date + 'T12:00:00') - new Date(t.start_date + 'T12:00:00')) / 864e5);
     if (idx < 3) throw new Error('Die ersten drei Tage sind geschützt und können nicht gelöscht werden.');
     if (idx !== t.num_days - 1) throw new Error('Es kann nur der letzte zusätzliche Tag gelöscht werden.');
@@ -83,7 +44,7 @@ class LocalBackend {
     return { ...t };
   }
   async insert(table, rows) {
-    const d = this.read(); this.need(d); const arr = Array.isArray(rows) ? rows : [rows];
+    const d = this.read(); const arr = Array.isArray(rows) ? rows : [rows];
     for (const r of arr) {
       if (table === 'day_meta' && d.day_meta.some(m => m.day_date === r.day_date)) {
         const e = new Error('duplicate'); e.code = '23505'; throw e;
@@ -93,7 +54,7 @@ class LocalBackend {
     this.write(d);
   }
   async update(table, id, version, patch) {
-    const d = this.read(); this.need(d);
+    const d = this.read();
     const row = table === 'trips' ? d.trip : d[table].find(r => r.id === id);
     if (!row || row.version !== version) return null;
     if (table === 'trips' && patch.num_days != null && patch.num_days < d.trip.num_days) {
@@ -104,43 +65,10 @@ class LocalBackend {
     return { ...row };
   }
   async remove(table, id) {
-    const d = this.read(); this.need(d);
+    const d = this.read();
     d[table] = d[table].filter(r => r.id !== id);
     if (table === 'activities') d.plan_items = d.plan_items.filter(i => i.activity_id !== id);
     this.write(d);
-  }
-  /* ---- Verwaltung (nur Administrator) ---- */
-  async getInvites() {
-    const d = this.read(); this.need(d, true);
-    return ['editor', 'viewer'].filter(r => d.invites[r]).map(r => ({ role: r, ...d.invites[r] }));
-  }
-  _drop(d, role) { d.members = d.members.filter(m => m.role !== role); }
-  async rotateInvite(_t, role, removeMembers) {
-    const d = this.read(); this.need(d, true);
-    d.invites[role] = { code: this.token(), active: true, created_at: new Date().toISOString() };
-    if (removeMembers) this._drop(d, role);
-    this.write(d);
-  }
-  async setInviteActive(_t, role, active, removeMembers) {
-    const d = this.read(); this.need(d, true);
-    d.invites[role] = { ...(d.invites[role] || { code: this.token(), created_at: new Date().toISOString() }), active };
-    if (!active && removeMembers) this._drop(d, role);
-    this.write(d);
-  }
-  async listMembers() {
-    const d = this.read(); this.need(d, true);
-    return d.members.map(m => ({ user_id: m.uid, display_name: m.name || null, role: m.role, joined_at: m.joined_at, is_me: m.uid === this.me }));
-  }
-  async setMemberRole(_t, user, role) {
-    const d = this.read(); this.need(d, true);
-    const m = d.members.find(x => x.uid === user && x.role !== 'admin');
-    if (!m || !['editor', 'viewer'].includes(role)) throw new Error('Teilnehmer nicht gefunden oder Administrator.');
-    m.role = role; this.write(d);
-  }
-  async removeMember(_t, user) {
-    const d = this.read(); this.need(d, true);
-    if (!d.members.some(x => x.uid === user && x.role !== 'admin')) throw new Error('Teilnehmer nicht gefunden oder Administrator.');
-    d.members = d.members.filter(x => x.uid !== user); this.write(d);
   }
   subscribe(_tripId, h) {
     this._h = e => { if (e.key === this.key) h.onResync(); };
@@ -151,7 +79,7 @@ class LocalBackend {
 
 /* ------------------------------------------------------------------ */
 class SupaBackend {
-  constructor(url, key) { this.mode = 'supabase'; this.url = url; this.anon = key; this.caps = { v2: false, roles: false }; }
+  constructor(url, key) { this.mode = 'supabase'; this.url = url; this.anon = key; this.caps = { v2: false }; }
   async init() {
     const { createClient } = await import(SUPABASE_CDN);
     this.sb = createClient(this.url, this.anon, {
@@ -169,8 +97,7 @@ class SupaBackend {
       this.sb.from('plan_items').select('status').limit(1),
       this.sb.from('activities').select('created_by').limit(1)
     ]);
-    const p3 = await this.sb.from('trip_members').select('role').limit(1);
-    this.caps = { v2: !p1.error && !p2.error, roles: !p3.error };   // roles: Datenbank-Update v3 eingespielt?
+    this.caps = { v2: !p1.error && !p2.error };
   }
   _clean(table, rows, restore) {
     return rows.map(r => {
@@ -200,37 +127,15 @@ class SupaBackend {
     if (error) throw error;
     return data;
   }
-  async myRole(tripId) {
-    if (!this.caps.roles) return 'editor';      // ohne v3: wie bisher alle gleichberechtigt
-    const { data, error } = await this.sb.from('trip_members').select('role').eq('trip_id', tripId).maybeSingle();
-    if (error) throw error;
-    if (!data) throw new Error('Kein Zugriff');
-    return data.role;
-  }
-  async openTrip(id) {
-    const { data, error } = await this.sb.from('trips').select('*').eq('id', id).maybeSingle();
-    if (error) throw error;
-    if (!data) throw new Error('Kein Zugriff');
-    return data;
-  }
-  async _rpc(fn, args) { const { data, error } = await this.sb.rpc(fn, args); if (error) throw error; return data; }
-  getInvites(t) { return this._rpc('get_invites', { p_trip: t }); }
-  rotateInvite(t, role, rm) { return this._rpc('rotate_invite', { p_trip: t, p_role: role, p_remove_members: !!rm }); }
-  setInviteActive(t, role, active, rm) { return this._rpc('set_invite_active', { p_trip: t, p_role: role, p_active: !!active, p_remove_members: !!rm }); }
-  listMembers(t) { return this._rpc('list_members', { p_trip: t }); }
-  setMemberRole(t, user, role) { return this._rpc('set_member_role', { p_trip: t, p_user: user, p_role: role }); }
-  removeMember(t, user) { return this._rpc('remove_member', { p_trip: t, p_user: user }); }
   async loadAll(tripId) {
     const q = t => this.sb.from(t).select('*').eq('trip_id', tripId);
-    const rolePromise = this.myRole(tripId);
     const [tr, a, i, m, l] = await Promise.all([
       this.sb.from('trips').select('*').eq('id', tripId).single(),
       q('activities'), q('plan_items'), q('day_meta'),
       this.sb.from('change_log').select('*').eq('trip_id', tripId).order('at', { ascending: false }).limit(60)
     ]);
-    const role = await rolePromise;
     for (const r of [tr, a, i, m, l]) if (r.error) throw r.error;
-    return { trip: tr.data, activities: a.data, plan_items: i.data, day_meta: m.data, change_log: l.data, role };
+    return { trip: tr.data, activities: a.data, plan_items: i.data, day_meta: m.data, change_log: l.data };
   }
   async insert(table, rows, opts = {}) {
     const payload = ['activities', 'plan_items'].includes(table) ? this._clean(table, rows, opts.restore) : rows;
@@ -278,9 +183,7 @@ export const store = {
   state: { trip: null, activities: [], items: [], meta: [], log: [] },
   _l: new Set(),
   _q: new Map(),
-  caps: { v2: true, roles: true },
-  role: null,          // 'admin' | 'editor' | 'viewer'
-  onRevoked: null,
+  caps: { v2: true },
   _life: new Map(),   // id -> { t, alive }: letzte lokale Einfüge-/Löschaktion (gegen verspätete Realtime-Echos)
   onConflict: null,
 
@@ -297,11 +200,8 @@ export const store = {
       this.mode = 'local';
     }
     await this.backend.init();
-    this.caps = this.backend.caps || { v2: true, roles: true };
+    this.caps = this.backend.caps || { v2: true };
   },
-  get canEdit() { return this.role === 'admin' || this.role === 'editor'; },
-  get isAdmin() { return this.role === 'admin'; },
-  _need() { if (!this.canEdit) throw new Error('Keine Berechtigung: Mit diesem Zugang kannst du den Plan nur ansehen.'); },
 
   async createTrip(name, start, seed) {
     const trip = await this.backend.createTrip(name, start);
@@ -318,16 +218,9 @@ export const store = {
     await this.open(trip);
     return trip;
   },
-  async openById(id) {
-    const trip = await this.backend.openTrip(id);
-    await this.open(trip);
-    return trip;
-  },
   async open(trip) {
     this.state.trip = trip;
     await this.resync();
-    clearInterval(this._roleTimer);
-    this._roleTimer = setInterval(() => this.checkRole(), 30000);
     this.backend.subscribe(trip.id, {
       onRow: (t, type, row) => this.remoteRow(t, type, row),
       onStatus: s => { this.status = s; this.emit(); },
@@ -335,26 +228,9 @@ export const store = {
     });
   },
 
-  // Rolle erneut prüfen (Administrator kann Rechte ändern oder Zugang entziehen)
-  async checkRole() {
-    if (!this.state.trip) return;
-    try {
-      const r = await this.backend.myRole(this.state.trip.id);
-      if (r !== this.role) await this.resync();
-    } catch (e) { this._lost(e); }
-  },
-  _lost(e) {
-    if (this.role !== null && /Kein Zugriff/i.test(e && e.message || '')) {   // nur einmal melden
-      clearInterval(this._roleTimer); this.role = null;
-      if (this.onRevoked) this.onRevoked();
-    }
-  },
   async resync() {
     const id = this.state.trip.id;
-    let all;
-    try { all = await this.backend.loadAll(id); }
-    catch (e) { this._lost(e); throw e; }
-    this.role = all.role;
+    const all = await this.backend.loadAll(id);
     this.state = {
       trip: all.trip, activities: all.activities, items: all.plan_items,
       meta: all.day_meta, log: all.change_log.sort((a, b) => (a.at < b.at ? 1 : -1))
@@ -405,7 +281,6 @@ export const store = {
   /* ---------- Schreiben ---------- */
   // opts.restore: gelöschte Zeile mit ihrem ursprünglichen Ersteller wiederherstellen (Rückgängig)
   async insert(table, rows, opts = {}) {
-    this._need();
     const arr = Array.isArray(rows) ? rows : [rows];
     const now = new Date().toISOString();
     const creator = ['activities', 'plan_items'].includes(table) ? { created_by: this.user, created_at: now } : {};
@@ -431,7 +306,6 @@ export const store = {
     return p;
   },
   async _doUpdate(table, id, patch) {
-    this._need();
     patch = { ...patch }; delete patch.created_by; delete patch.created_at;   // Ersteller ist unveränderlich
     const cur = this.find(table, id);
     if (!cur) throw new Error('Eintrag existiert nicht mehr.');
@@ -458,7 +332,6 @@ export const store = {
   },
 
   async remove(table, id) {
-    this._need();
     const prevItems = [...this.state.items];
     const prevRow = this.find(table, id);
     const cascade = table === 'activities' ? this.state.items.filter(i => i.activity_id === id).map(i => i.id) : [];
@@ -477,7 +350,6 @@ export const store = {
 
   // Zusätzlichen letzten Tag löschen (Prüfung zusätzlich in der Datenbank bzw. im Testmodus im Backend)
   async deleteDay(date, deleteItems) {
-    this._need();
     if (!this.caps.v2) throw new Error('Dafür ist das Datenbank-Update v2 nötig (siehe README).');
     const gone = this.state.items.filter(i => i.day_date === date).map(i => i.id);
     const meta = this.state.meta.filter(m => m.day_date === date).map(m => m.id);
@@ -496,15 +368,6 @@ export const store = {
   },
 
   log(text) {
-    if (!this.canEdit) return;
     this.insert('change_log', { text }).catch(() => {});
-  },
-
-  /* ---------- Verwaltung (nur Administrator, serverseitig geprüft) ---------- */
-  getInvites() { return this.backend.getInvites(this.state.trip.id); },
-  rotateInvite(role, rm) { return this.backend.rotateInvite(this.state.trip.id, role, rm); },
-  setInviteActive(role, active, rm) { return this.backend.setInviteActive(this.state.trip.id, role, active, rm); },
-  listMembers() { return this.backend.listMembers(this.state.trip.id); },
-  setMemberRole(user, role) { return this.backend.setMemberRole(this.state.trip.id, user, role); },
-  removeMember(user) { return this.backend.removeMember(this.state.trip.id, user); }
+  }
 };
