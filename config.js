@@ -5,6 +5,6 @@
 //
 // Leer lassen = lokaler Testmodus (Daten nur in diesem Browser, keine Synchronisierung).
 window.ATP_CONFIG = {
-  SUPABASE_URL: "",
-  SUPABASE_ANON_KEY: ""
+  SUPABASE_URL: "https://hucexslgghxaoweteblq.supabase.co",
+  SUPABASE_ANON_KEY: "sb_publishable_-bqVp6Zp4h6X4Pi0bzc-rg_yNOcBLGI"
 };
