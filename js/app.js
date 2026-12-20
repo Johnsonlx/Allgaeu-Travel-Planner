@@ -573,7 +573,8 @@ async function updateMap() {
     const d = distFromHotel(p.act);
     return `<div class="place"><div class="grow"><b>${p.time != null ? fmtTime(p.time) + ' · ' : ''}${esc(p.act.name)}</b>
       <span class="small muted">${esc(p.act.address)}${d != null ? ' · ' + d.toFixed(1).replace('.', ',') + ' km vom Hotel (Luftlinie)' : ''}</span></div>
-      <a class="btn sm secondary" target="_blank" rel="noopener" href="${navUrl(p.act.address)}">Navigation</a></div>`;
+      <div class="row" style="flex:none"><a class="btn sm secondary" target="_blank" rel="noopener" href="${navUrl(p.act.address)}">Navigation</a>
+      <button type="button" class="btn sm danger" data-del-place="${esc(p.act.id)}" aria-label="${esc(p.act.name)} löschen">🗑 Löschen</button></div></div>`;
   }).join('') : '<p class="muted">Keine Orte mit Adresse für diese Auswahl.</p>');
   try {
     const n = await drawMap($('#map'), pts, INFO.hotel);
@@ -828,6 +829,22 @@ function openPlanSheet(actId) {
   });
 }
 
+/* Aktivität/Ort löschen (mit Rückfrage, rückgängig machbar) – von Bibliothek und Karte genutzt */
+function deleteActivity(a, done) {
+  const where = S().items.filter(i => i.activity_id === a.id);
+  const n = where.length;
+  if (!confirm(`„${a.name}“ löschen?${n ? ` Sie ist ${n}× eingeplant, diese Einträge werden ebenfalls entfernt.` : ''}\nDas lässt sich mit „Rückgängig“ zurücknehmen.`)) return;
+  const snapAct = plain(a), snapItems = plain(where);
+  store.remove('activities', a.id).then(() => {
+    record({
+      label: `Aktivität „${a.name}“ gelöscht`, days: { undo: snapItems[0] && snapItems[0].day_date, redo: null },
+      undo: async () => { await store.insert('activities', { ...snapAct, version: 1 }, { restore: true }); if (snapItems.length) await store.insert('plan_items', snapItems.map(i => ({ ...i, version: 1 })), { restore: true }); },
+      redo: () => store.remove('activities', snapAct.id)
+    });
+    store.log(`hat die Aktivität „${a.name}“ gelöscht`); if (done) done(); toast('Gelöscht'); render();
+  }).catch(fail);
+}
+
 /* ---------- Aktivität (Bibliothek) ---------- */
 function openAct(id) {
   const a = S().activities.find(x => x.id === id); if (!a) return;
@@ -845,19 +862,7 @@ function openAct(id) {
   d => {
     d.querySelector('#a-plan').onclick = () => openPlanSheet(a.id);
     d.querySelector('#a-edit').onclick = () => openActForm(a);
-    d.querySelector('#a-del').onclick = () => {
-      const n = where.length;
-      if (!confirm(`„${a.name}“ löschen?${n ? ` Sie ist ${n}× eingeplant, diese Einträge werden ebenfalls entfernt.` : ''}`)) return;
-      const snapAct = plain(a), snapItems = plain(where);
-      store.remove('activities', a.id).then(() => {
-        record({
-          label: `Aktivität „${a.name}“ gelöscht`, days: { undo: snapItems[0] && snapItems[0].day_date, redo: null },
-          undo: async () => { await store.insert('activities', { ...snapAct, version: 1 }); if (snapItems.length) await store.insert('plan_items', snapItems.map(i => ({ ...i, version: 1 }))); },
-          redo: () => store.remove('activities', snapAct.id)
-        });
-        store.log(`hat die Aktivität „${a.name}“ gelöscht`); d.close(); toast('Gelöscht'); render();
-      }).catch(fail);
-    };
+    d.querySelector('#a-del').onclick = () => deleteActivity(a, () => d.close());
   });
 }
 
@@ -1116,6 +1121,7 @@ function onClick(e) {
   if (t.closest('[data-act="add-day"]')) return addDay();
   if (t.closest('[data-act="invite"]')) return openInvite();
   if ((el = t.closest('[data-persons]'))) { ui.persons = +el.dataset.persons; localStorage.setItem('atp-persons', ui.persons); return render(); }
+  if ((el = t.closest('[data-del-place]'))) { const a = S().activities.find(x => x.id === el.dataset.delPlace); if (a) deleteActivity(a); return; }
   if ((el = t.closest('[data-mapday]'))) { ui.mapDay = el.dataset.mapday; return updateMap(); }
   if ((el = t.closest('[data-cat]'))) { ui.cat = el.dataset.cat; return renderLib(); }
   if ((el = t.closest('[data-quick]'))) { const a = S().activities.find(x => x.id === el.dataset.quick); return a && planActivity(a, ui.day, findFreeStart(ui.day, a.duration_min)); }

@@ -336,3 +336,7 @@ dialog[open] ~ #toast { bottom: 24px; }
 
 /* Tags im Detail-Sheet nicht in die Höhe ziehen */
 .sheet-in .tags{align-content:flex-start;align-items:flex-start}
+
+/* Karte: Orte mit Löschen-Button auch auf schmalen Displays */
+.place { flex-wrap: wrap; }
+.place .grow { min-width: 160px; }
