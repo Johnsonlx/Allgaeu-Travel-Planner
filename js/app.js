@@ -104,6 +104,78 @@ const imgOk = u => u && (/^https?:\/\//i.test(u) || /^data:image\//i.test(u));
 const fail = e => toast(e && e.message ? e.message : String(e), 'err');
 
 /* =====================================================================
+   Verlauf: Rückgängig / Wiederherstellen (wie Word/Excel)
+   Jede Aktion legt einen Befehl {label, undo(), redo(), days} auf den Stapel.
+   Der Stapel gilt pro Gerät/Sitzung; die Daten selbst werden sofort gespeichert und synchronisiert.
+   Rückgängig/Wiederherstellen schreibt nur die betroffenen Felder zurück,
+   Änderungen anderer Mitreisender an anderen Feldern bleiben dadurch erhalten.
+   ===================================================================== */
+const hist = { undo: [], redo: [], chain: Promise.resolve(), gen: 0, max: 100 };
+const MOD = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Strg';
+const plain = o => JSON.parse(JSON.stringify(o));
+
+function record(cmd) {
+  hist.undo.push(cmd);
+  if (hist.undo.length > hist.max) hist.undo.shift();
+  hist.redo.length = 0; hist.gen++;
+  renderHistory();
+}
+function renderHistory() {
+  const u = $('#btn-undo'), r = $('#btn-redo'); if (!u || !r) return;
+  const lu = hist.undo[hist.undo.length - 1], lr = hist.redo[hist.redo.length - 1];
+  u.disabled = !lu; r.disabled = !lr;
+  const tu = lu ? `Rückgängig: ${lu.label} (${MOD}+Z)` : 'Nichts zum Rückgängigmachen';
+  const tr = lr ? `Wiederherstellen: ${lr.label} (${MOD}+${MOD === '⌘' ? 'Umschalt+Z' : 'Y'})` : 'Nichts zum Wiederherstellen';
+  u.title = tu; u.setAttribute('aria-label', tu); r.title = tr; r.setAttribute('aria-label', tr);
+}
+// Befehle nacheinander abarbeiten (schnelles Mehrfachklicken / Strg+Z gedrückt halten bleibt konsistent)
+function stepHistory(dir) {
+  hist.chain = hist.chain.then(async () => {
+    const from = dir === 'undo' ? hist.undo : hist.redo, to = dir === 'undo' ? hist.redo : hist.undo;
+    const cmd = from.pop(); if (!cmd) return;
+    renderHistory();
+    const gen = hist.gen;
+    try {
+      await cmd[dir]();
+      if (gen === hist.gen) to.push(cmd);
+      store.log(`hat ${dir === 'undo' ? 'rückgängig gemacht' : 'wiederhergestellt'}: ${cmd.label}`);
+      const d = cmd.days && cmd.days[dir];
+      if (d && days().includes(d)) ui.day = d;      // Tag anzeigen, aber nicht scrollen
+      render();
+      toast(`${dir === 'undo' ? 'Rückgängig' : 'Wiederhergestellt'}: ${cmd.label}`);
+    } catch (e) {
+      render();
+      toast(`${dir === 'undo' ? 'Rückgängig machen' : 'Wiederherstellen'} nicht möglich: ${e && e.message ? e.message : e}`, 'err');
+    }
+    renderHistory();
+  });
+  return hist.chain;
+}
+
+// Zeilen ändern (nur die angegebenen Felder) und als EIN Schritt im Verlauf festhalten
+async function editRows(label, ops, days) {
+  const done = [];
+  try {
+    for (const [table, id, patch] of ops) {
+      const cur = store.find(table, id);
+      if (!cur) throw new Error('Eintrag existiert nicht mehr.');
+      const before = {}; for (const k of Object.keys(patch)) before[k] = cur[k] ?? null;
+      await store.update(table, id, patch);
+      done.push({ table, id, before, patch });
+    }
+  } catch (e) {
+    for (const o of done.reverse()) { try { await store.update(o.table, o.id, o.before); } catch {} }
+    throw e;
+  }
+  record({
+    label, days,
+    undo: async () => { for (const o of [...done].reverse()) await store.update(o.table, o.id, o.before); },
+    redo: async () => { for (const o of done) await store.update(o.table, o.id, o.patch); }
+  });
+}
+const diff = (obj, base) => Object.fromEntries(Object.entries(obj).filter(([k, v]) => (base[k] ?? null) !== (v ?? null)));
+
+/* =====================================================================
    Start / Gate
    ===================================================================== */
 async function boot() {
@@ -202,12 +274,14 @@ function scheduleRender() {
 }
 function render() {
   pendingRender = false;
+  const y = window.scrollY;                       // Scrollposition beim Neuzeichnen beibehalten
   try {
     renderHeader(); renderPlan(); renderLib();
     if (ui.tab === 'cost') renderCost();
     if (ui.tab === 'info') renderInfo();
     if (ui.tab === 'map') updateMap();
   } catch (e) { console.error(e); toast('Anzeigefehler: ' + e.message, 'err'); }
+  if (Math.abs(window.scrollY - y) > 1) window.scrollTo({ top: y, behavior: 'instant' });
 }
 
 function renderHeader() {
@@ -217,6 +291,7 @@ function renderHeader() {
   el.className = 'sync ' + st;
   $('#sync-text').textContent = st === 'live' ? 'Live synchronisiert' : st === 'local' ? 'Lokaler Testmodus' : 'Offline, verbinde neu …';
   $('#local-banner').hidden = store.mode !== 'local';
+  renderHistory();
 }
 
 function setTab(t) {
@@ -294,7 +369,7 @@ function timelineHTML(date, items, win, bad) {
     const act = actOf(it), cat = catOf(act.category), l = lay.get(it.id);
     const st = Math.max(it.start_min, win.s);
     const top = (st - win.s) * PPM;
-    const hgt = Math.max(22, Math.min(endOf(it), win.e) - st) * PPM - 2;
+    const hgt = Math.max(20, (Math.min(endOf(it), win.e) - st) * PPM - 2);   // Mindesthöhe in Pixeln (nicht in Minuten), sonst überdeckt ein kurzer Block den nächsten
     const wpc = 100 / l.lanes;
     const short = hgt < 50;
     const tags = [];
@@ -463,11 +538,16 @@ async function updateMap() {
    Sheets (Dialog)
    ===================================================================== */
 function sheet(html, mount) {
+  dlg.guard = null;
   dlg.innerHTML = `<div class="sheet-in">${html}</div>`;
   if (!dlg.open) dlg.showModal();
   if (mount) mount(dlg);
 }
-dlg.addEventListener('click', e => { if (e.target === dlg || e.target.closest('[data-close]')) dlg.close(); });
+// dlg.guard (optional): liefert false, wenn ungespeicherte Änderungen nicht verworfen werden sollen
+const confirmClose = () => !dlg.guard || dlg.guard();
+dlg.addEventListener('click', e => { if ((e.target === dlg || e.target.closest('[data-close]')) && confirmClose()) dlg.close(); });
+dlg.addEventListener('cancel', e => { if (!confirmClose()) e.preventDefault(); });
+dlg.addEventListener('close', () => { dlg.guard = null; });
 const head = (icon, title, sub = '') => `<div class="sh-head"><span class="ico">${icon}</span><div><h2>${esc(title)}</h2>${sub ? `<div class="muted small" id="sh-sub">${sub}</div>` : ''}</div><button type="button" class="x" data-close aria-label="Schließen">✕</button></div>`;
 
 function infoRows(a) {
@@ -493,65 +573,112 @@ function tagsFor(a) {
 }
 const dayOptions = sel => days().map(d => `<option value="${d}" ${d === sel ? 'selected' : ''}>${dayLong(d)}</option>`).join('');
 
-/* ---------- Eingeplante Aktivität ---------- */
+/* ---------- Eingeplante Aktivität (bearbeiten) ---------- */
 function openItem(id) {
   const it = store.find('plan_items', id);
   if (!it) return;
-  const a = actOf(it), cat = catOf(a.category);
+  const a = actOf(it), cat = catOf(a.category), real = !!a.id;
+  const uses = real ? S().items.filter(i => i.activity_id === a.id).length : 0;
   const sub = r => `${dayLong(r.day_date)} · ${fmtTime(r.start_min)}–${fmtTime(endOf(r))}`;
   sheet(`
     ${head(cat.icon, a.name, sub(it))}
     ${tagsFor(a)}
-    ${a.description ? `<p>${esc(a.description)}</p>` : ''}
     ${infoRows(a)}${linkBtns(a)}
-    <div class="grid2">
-      <label class="f">Start<input type="time" id="f-start" step="300" value="${fmtTime(it.start_min)}"></label>
+    <form id="if" novalidate>
+      <label class="f">Titel<input id="i-name" maxlength="120" value="${esc(a.name)}" ${real ? '' : 'disabled'}></label>
+      <label class="f">Beschreibung<textarea id="i-desc" maxlength="1000" ${real ? '' : 'disabled'}>${esc(a.description || '')}</textarea></label>
+      <label class="f">Kategorie<select id="i-cat" ${real ? '' : 'disabled'}>${CATS.map(c => `<option value="${c.id}" ${c.id === a.category ? 'selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('')}</select></label>
+      ${real && uses > 1 ? `<p class="small muted" style="margin:-4px 0 6px">Titel, Beschreibung und Kategorie gelten für die Aktivität und damit für alle ${uses} Einträge im Plan.</p>` : ''}
+      <div class="grid2">
+        <label class="f">Tag<select id="i-day">${dayOptions(it.day_date)}</select></label>
+        <label class="f">Start<input type="time" id="i-start" step="300" value="${fmtTime(it.start_min)}"></label>
+      </div>
       <label class="f">Dauer (Minuten)<div class="stepper"><button type="button" id="d-minus" aria-label="15 Minuten kürzer">−15</button>
-        <input type="number" id="f-dur" min="5" max="1440" step="5" inputmode="numeric" value="${it.duration_min}"><button type="button" id="d-plus" aria-label="15 Minuten länger">+15</button></div></label>
-    </div>
-    <label class="f">Eigene Notiz (z. B. Buchungsnummer)<textarea id="f-note" placeholder="…">${esc(it.note || '')}</textarea></label>
-    <label class="check"><input type="checkbox" id="f-en" ${it.enabled ? 'checked' : ''}> Aktiv (zählt zu Zeit und Kosten)</label>
-    <div class="section-t">Verschieben</div>
-    <div class="grid2">
-      <label class="f">Tag<select id="m-day">${dayOptions(it.day_date)}</select></label>
-      <label class="f">Neue Uhrzeit<input type="time" id="m-time" step="300" value="${fmtTime(it.start_min)}"></label>
-    </div>
-    <button type="button" class="btn secondary wide" id="m-go">Verschieben bestätigen</button>
-    <div class="row" style="margin-top:14px">
-      <button type="button" class="btn danger" id="rm">Aus Plan entfernen</button>
-      <button type="button" class="btn ghost" data-close>Fertig</button></div>
+        <input type="number" id="i-dur" min="5" max="1440" step="5" inputmode="numeric" value="${it.duration_min}"><button type="button" id="d-plus" aria-label="15 Minuten länger">+15</button></div></label>
+      <label class="f">Eigene Notiz (z. B. Buchungsnummer)<textarea id="i-note" placeholder="…">${esc(it.note || '')}</textarea></label>
+      <label class="check"><input type="checkbox" id="i-en" ${it.enabled ? 'checked' : ''}> Aktiv (zählt zu Zeit und Kosten)</label>
+      ${real ? '<button type="button" class="btn secondary wide" id="i-more">Weitere Details (Preis, Adresse, Link …)</button>' : ''}
+      <div class="sheet-actions">
+        <button type="submit" class="btn primary" id="i-save">Speichern</button>
+        <button type="button" class="btn danger" id="rm">Aus Plan entfernen</button>
+        <button type="button" class="btn ghost" data-close>Schließen</button>
+      </div>
+    </form>
     <p class="small muted" id="f-meta">${it.updated_by ? `Zuletzt geändert von ${esc(it.updated_by)} ${ago(it.updated_at)}` : ''}</p>`,
   d => {
-    const $q = s => d.querySelector(s);
-    const refresh = () => {
-      const r = store.find('plan_items', id); if (!r) return;
-      $q('#sh-sub').textContent = sub(r);
-      $q('#f-meta').textContent = r.updated_by ? `Zuletzt geändert von ${r.updated_by} ${ago(r.updated_at)}` : '';
-    };
-    const save = (patch, logText) => store.update('plan_items', id, patch).then(() => { refresh(); if (logText) store.log(logText); }).catch(fail);
-    $q('#f-start').onchange = e => {
-      const s = clamp(parseTime(e.target.value), 0, 1439);
-      const cur = store.find('plan_items', id);
-      save({ start_min: s, duration_min: Math.min(cur.duration_min, 1440 - s) }, `hat „${a.name}“ auf ${fmtTime(s)} gelegt`);
-    };
+    const q = s => d.querySelector(s);
+    const vals = () => ({
+      name: q('#i-name').value.trim(), desc: q('#i-desc').value.trim(), cat: q('#i-cat').value,
+      day: q('#i-day').value, start: q('#i-start').value, dur: q('#i-dur').value,
+      note: q('#i-note').value.trim(), en: q('#i-en').checked
+    });
+    const initial = JSON.stringify(vals());
+    const dirty = () => JSON.stringify(vals()) !== initial;
+    d.guard = () => !dirty() || confirm('Ungespeicherte Änderungen verwerfen?');
+
     const setDur = v => {
-      const cur = store.find('plan_items', id); if (!cur) return;
-      const m = clamp(Math.round(+v || cur.duration_min), 5, Math.min(1440, 1440 - cur.start_min));
-      $q('#f-dur').value = m;
-      save({ duration_min: m }, `hat die Dauer von „${a.name}“ auf ${fmtDur(m)} gesetzt`);
+      const start = clamp(parseTime(q('#i-start').value), 0, 1439);
+      q('#i-dur').value = clamp(Math.round(+v || 60), 5, Math.max(5, 1440 - start));
     };
-    $q('#f-dur').onchange = e => setDur(e.target.value);
-    $q('#d-minus').onclick = () => setDur(+$q('#f-dur').value - 15);
-    $q('#d-plus').onclick = () => setDur(+$q('#f-dur').value + 15);
-    $q('#f-note').onchange = e => save({ note: e.target.value.trim() || null });
-    $q('#f-en').onchange = e => save({ enabled: e.target.checked }, `hat „${a.name}“ ${e.target.checked ? 'aktiviert' : 'pausiert'}`);
-    $q('#m-go').onclick = () => {
+    q('#d-minus').onclick = () => setDur((+q('#i-dur').value || 60) - 15);
+    q('#d-plus').onclick = () => setDur((+q('#i-dur').value || 60) + 15);
+
+    // Speichern: nur geänderte Felder, alles als ein Schritt (ein Klick auf Rückgängig nimmt alles zurück)
+    const save = async keepOpen => {
       const cur = store.find('plan_items', id);
-      moveItem(cur, $q('#m-day').value, clamp(parseTime($q('#m-time').value), 0, 1439)).then(() => d.close());
+      if (!cur) { toast('Dieser Eintrag existiert nicht mehr.', 'err'); d.close(); return false; }
+      const A = real ? S().activities.find(x => x.id === cur.activity_id) : null;
+      const v = vals();
+      if (A && !v.name) { q('#i-name').focus(); toast('Bitte einen Titel eingeben.', 'err'); return false; }
+      if (!q('#i-start').value) { q('#i-start').focus(); toast('Bitte eine Startzeit eingeben.', 'err'); return false; }
+      const start = clamp(parseTime(v.start), 0, 1439);
+      const wanted = clamp(Math.round(+v.dur || cur.duration_min), 5, 1440);
+      const dur = Math.min(wanted, 1440 - start);
+      const itemPatch = diff({ day_date: v.day, start_min: start, duration_min: dur, note: v.note || null, enabled: v.en }, cur);
+      const actPatch = A ? diff({ name: v.name, description: v.desc || null, category: v.cat }, A) : {};
+      const labels = [];
+      if (actPatch.name !== undefined) labels.push('Titel');
+      if (actPatch.description !== undefined) labels.push('Beschreibung');
+      if (actPatch.category !== undefined) labels.push('Kategorie');
+      if (itemPatch.day_date !== undefined) labels.push('Tag');
+      if (itemPatch.start_min !== undefined) labels.push('Startzeit');
+      if (itemPatch.duration_min !== undefined) labels.push('Dauer');
+      if (itemPatch.note !== undefined) labels.push('Notiz');
+      if (itemPatch.enabled !== undefined) labels.push('Status');
+      if (!labels.length) { if (!keepOpen) { d.close(); toast('Keine Änderungen'); } return true; }
+      const name = (A && v.name) || actOf(cur).name;
+      const moved = itemPatch.day_date !== undefined || itemPatch.start_min !== undefined;
+      const ops = [];
+      if (Object.keys(actPatch).length) ops.push(['activities', A.id, actPatch]);
+      if (Object.keys(itemPatch).length) ops.push(['plan_items', cur.id, itemPatch]);
+      try {
+        await editRows(labels.length === 1 ? `${labels[0]} von „${name}“ geändert` : `„${name}“ bearbeitet`, ops, { undo: cur.day_date, redo: v.day });
+      } catch (e) { fail(e); return false; }
+      store.log(`hat „${name}“ bearbeitet (${labels.join(', ')}${moved ? ` → ${dayShort(v.day)} ${fmtTime(start)}` : ''})`);
+      ui.day = v.day; render();
+      if (!keepOpen) { d.close(); toast(dur < wanted ? `Gespeichert (Dauer bis Tagesende gekürzt: ${fmtDur(dur)})` : 'Gespeichert'); }
+      return true;
     };
-    $q('#rm').onclick = () => {
+    q('#if').onsubmit = ev => { ev.preventDefault(); save(false); };
+    const more = q('#i-more');
+    if (more) more.onclick = async () => {
+      if (dirty() && !(await save(true))) return;
+      d.guard = null;
+      const act = S().activities.find(x => x.id === store.find('plan_items', id)?.activity_id);
+      if (act) openActForm(act);
+    };
+    q('#rm').onclick = () => {
       if (!confirm(`„${a.name}“ aus dem Plan entfernen? (Bleibt in der Ideen-Bibliothek.)`)) return;
-      store.remove('plan_items', id).then(() => { store.log(`hat „${a.name}“ aus dem Plan entfernt`); d.close(); toast('Entfernt'); }).catch(fail);
+      const cur = store.find('plan_items', id); if (!cur) return d.close();
+      const snap = plain(cur), name = actOf(cur).name;
+      store.remove('plan_items', id).then(() => {
+        record({
+          label: `„${name}“ aus dem Plan entfernt`, days: { undo: snap.day_date, redo: snap.day_date },
+          undo: () => store.insert('plan_items', { ...snap, version: 1 }),
+          redo: () => store.remove('plan_items', snap.id)
+        });
+        store.log(`hat „${name}“ aus dem Plan entfernt`); d.guard = null; d.close(); toast('Entfernt'); render();
+      }).catch(fail);
     };
   });
 }
@@ -561,22 +688,45 @@ async function moveItem(it, date, min) {
   const a = actOf(it);
   const start = clamp(min, 0, 1439);
   try {
-    await store.update('plan_items', it.id, { day_date: date, start_min: start, duration_min: Math.min(it.duration_min, 1440 - start) });
+    await editRows(`„${a.name}“ verschoben`, [['plan_items', it.id, { day_date: date, start_min: start, duration_min: Math.min(it.duration_min, 1440 - start) }]], { undo: it.day_date, redo: date });
     store.log(`hat „${a.name}“ auf ${dayShort(date)} ${fmtTime(start)} verschoben`);
     ui.day = date; render();
     toast(`Verschoben: ${dayShort(date)}, ${fmtTime(start)} Uhr`);
   } catch (e) { fail(e); }
 }
 
-async function planActivity(act, date, start, dur) {
+// Nach erfolgreichem Einplanen zur neuen Aktivität scrollen (nur dort, nie beim normalen Tageswechsel)
+function revealNew(id) {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const b = document.querySelector(`#pane-plan .block[data-id="${id}"]`);
+    if (!b || !b.offsetParent) return;
+    b.classList.add('flash');
+    const r = b.getBoundingClientRect();
+    const barB = ($('#daybar') || { getBoundingClientRect: () => ({ bottom: 0 }) }).getBoundingClientRect().bottom;
+    if (r.top < barB + 8 || r.bottom > innerHeight - 72) {
+      window.scrollTo({ top: Math.max(0, window.scrollY + r.top - Math.max(barB + 12, (innerHeight - Math.min(r.height, 240)) / 2)), behavior: 'smooth' });
+    }
+  }));
+}
+
+async function planActivity(act, date, start, dur, opts = {}) {
   const duration = clamp(dur || act.duration_min, 5, 1440);
   const s = clamp(start, 0, 1440 - Math.min(duration, 1435));
   try {
-    await store.insert('plan_items', { activity_id: act.id, day_date: date, start_min: s, duration_min: Math.min(duration, 1440 - s), enabled: true, note: null });
+    const [row] = await store.insert('plan_items', { activity_id: act.id, day_date: date, start_min: s, duration_min: Math.min(duration, 1440 - s), enabled: true, note: null });
+    const snap = plain(row);
+    const cmd = {
+      label: `„${act.name}“ eingeplant`, days: { undo: date, redo: date },
+      undo: () => store.remove('plan_items', snap.id),
+      redo: () => store.insert('plan_items', { ...snap, version: 1 })
+    };
+    if (!opts.defer) record(cmd);
     store.log(`hat „${act.name}“ auf ${dayShort(date)} ${fmtTime(s)} eingeplant`);
     ui.day = date; render();
     toast(`Eingeplant: ${dayShort(date)}, ${fmtTime(s)} Uhr`);
-  } catch (e) { fail(e); }
+    revealNew(snap.id);
+    return { row, cmd };
+  } catch (e) { fail(e); return null; }
 }
 
 /* ---------- Auswahl: Aktivität einplanen (Tippen in freie Zeit / FAB) ---------- */
@@ -641,7 +791,15 @@ function openAct(id) {
     d.querySelector('#a-del').onclick = () => {
       const n = where.length;
       if (!confirm(`„${a.name}“ löschen?${n ? ` Sie ist ${n}× eingeplant, diese Einträge werden ebenfalls entfernt.` : ''}`)) return;
-      store.remove('activities', a.id).then(() => { store.log(`hat die Aktivität „${a.name}“ gelöscht`); d.close(); toast('Gelöscht'); }).catch(fail);
+      const snapAct = plain(a), snapItems = plain(where);
+      store.remove('activities', a.id).then(() => {
+        record({
+          label: `Aktivität „${a.name}“ gelöscht`, days: { undo: snapItems[0] && snapItems[0].day_date, redo: null },
+          undo: async () => { await store.insert('activities', { ...snapAct, version: 1 }); if (snapItems.length) await store.insert('plan_items', snapItems.map(i => ({ ...i, version: 1 }))); },
+          redo: () => store.remove('activities', snapAct.id)
+        });
+        store.log(`hat die Aktivität „${a.name}“ gelöscht`); d.close(); toast('Gelöscht'); render();
+      }).catch(fail);
     };
   });
 }
@@ -708,12 +866,31 @@ function openActForm(act, preset = {}) {
       };
       if (!imgUrl && !imageData && act && /^https?:/.test(act.image_url || '')) obj.image_url = null; // Bild-Link wurde geleert
       try {
-        if (act) { await store.update('activities', act.id, obj); store.log(`hat die Aktivität „${name}“ bearbeitet`); toast('Gespeichert'); d.close(); }
-        else {
+        if (act) {
+          const patch = diff(obj, store.find('activities', act.id) || act);
+          if (!Object.keys(patch).length) { toast('Keine Änderungen'); return d.close(); }
+          await editRows(`Aktivität „${name}“ bearbeitet`, [['activities', act.id, patch]], null);
+          store.log(`hat die Aktivität „${name}“ bearbeitet`); toast('Gespeichert'); d.close(); render();
+        } else {
           const [row] = await store.insert('activities', obj);
+          const snapA = plain(row);
+          const cmdA = {
+            label: `Aktivität „${name}“ hinzugefügt`,
+            undo: () => store.remove('activities', snapA.id),
+            redo: () => store.insert('activities', { ...snapA, version: 1 })
+          };
           store.log(`hat die Aktivität „${name}“ hinzugefügt`);
           d.close(); toast('Zur Bibliothek hinzugefügt');
-          if (preset.plan) planActivity(row, preset.plan.date, preset.plan.start);
+          if (preset.plan) {
+            const r = await planActivity(row, preset.plan.date, preset.plan.start, undefined, { defer: true });
+            if (r) record({
+              label: `„${name}“ erstellt und eingeplant`, days: r.cmd.days,
+              undo: async () => { await r.cmd.undo(); await cmdA.undo(); },
+              redo: async () => { await cmdA.redo(); await r.cmd.redo(); }
+            });
+            else record(cmdA);
+          } else record(cmdA);
+          render();
         }
         ensureGeoSoon();
       } catch (e) { fail(e); }
@@ -785,7 +962,22 @@ function bind() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') { store.resync().catch(() => {}); loadWeather().then(render); }
   });
+  document.addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const k = e.key.toLowerCase();
+    const redo = (k === 'z' && e.shiftKey) || (k === 'y' && !e.metaKey);
+    const undo = k === 'z' && !e.shiftKey;
+    if (!undo && !redo) return;
+    const a = document.activeElement;       // in Textfeldern gilt das normale Rückgängig des Browsers
+    if (a && (a.isContentEditable || a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|range|file)$/.test(a.type)))) return;
+    if (dlg.open || dragging) return;
+    e.preventDefault();
+    stepHistory(undo ? 'undo' : 'redo');
+  });
   initDrag();
+  $('#btn-undo').onclick = () => stepHistory('undo');
+  $('#btn-redo').onclick = () => stepHistory('redo');
+  renderHistory();
   $('#btn-invite').onclick = openInvite;
   $('#btn-user').onclick = openName;
 }
@@ -794,11 +986,7 @@ function onClick(e) {
   const t = e.target; let el;
   if (dlg.open && dlg.contains(t)) return;
   if ((el = t.closest('[data-tab]'))) return setTab(el.dataset.tab);
-  if ((el = t.closest('[data-day]'))) {
-    ui.day = el.dataset.day; render();
-    requestAnimationFrame(() => { const b = $('#pane-plan .block'); if (b) window.scrollTo({ top: Math.max(0, b.getBoundingClientRect().top + scrollY - 170), behavior: 'smooth' }); });
-    return;
-  }
+  if ((el = t.closest('[data-day]'))) { ui.day = el.dataset.day; return render(); }   // bewusst ohne Scrollen
   if (t.closest('[data-act="add-day"]')) return addDay();
   if (t.closest('[data-act="invite"]')) return openInvite();
   if ((el = t.closest('[data-persons]'))) { ui.persons = +el.dataset.persons; localStorage.setItem('atp-persons', ui.persons); return render(); }
@@ -894,13 +1082,13 @@ function startDrag(e, src, immediate) {
     on = true; dragging = true;
     document.body.classList.add('dragging');
     if (src.kind === 'item') {
-      ghost = src.el.cloneNode(true); ghost.classList.add('ghost'); ghost.classList.remove('dragsrc');
+      ghost = src.el.cloneNode(true); ghost.classList.add('drag-ghost'); ghost.classList.remove('dragsrc');
       ghost.style.width = r.width + 'px'; ghost.style.height = r.height + 'px';
       src.el.classList.add('dragsrc');
     } else {
       const a = S().activities.find(x => x.id === src.id);
       ghost = document.createElement('div');
-      ghost.className = `ghost tile cat-${a.category}`; ghost.textContent = `${catOf(a.category).icon} ${a.name}`;
+      ghost.className = `drag-ghost tile cat-${a.category}`; ghost.textContent = `${catOf(a.category).icon} ${a.name}`;
     }
     document.body.appendChild(ghost);
     tick();

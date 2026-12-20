@@ -139,6 +139,7 @@ export const store = {
   state: { trip: null, activities: [], items: [], meta: [], log: [] },
   _l: new Set(),
   _q: new Map(),
+  _life: new Map(),   // id -> { t, alive }: letzte lokale Einfüge-/Löschaktion (gegen verspätete Realtime-Echos)
   onConflict: null,
 
   on(fn) { this._l.add(fn); return () => this._l.delete(fn); },
@@ -217,7 +218,15 @@ export const store = {
     this.state[k] = this.state[k].filter(r => r.id !== id);
     if (table === 'activities') this.state.items = this.state.items.filter(i => i.activity_id !== id);
   },
+  // Realtime-Echos eigener Aktionen können verspätet eintreffen (z. B. DELETE nach einem erneuten Einfügen
+  // durch Rückgängig/Wiederherstellen). Solche veralteten Echos werden ignoriert.
+  _stale(type, id) {
+    const L = this._life.get(id);
+    if (!L || Date.now() - L.t > 8000) return false;
+    return type === 'DELETE' ? L.alive : !L.alive;
+  },
   remoteRow(table, type, row) {
+    if (table !== 'trips' && this._stale(type, row.id)) return;
     if (type === 'DELETE') this.removeRow(table, row.id);
     else this.applyRow(table, row);
     this.emit();
@@ -232,10 +241,10 @@ export const store = {
       ...(table === 'change_log' ? { at: now, by_name: this.user } : { version: 1, updated_by: this.user, updated_at: now }),
       ...r
     }));
-    full.forEach(r => this.applyRow(table, r));
+    full.forEach(r => { this.applyRow(table, r); this._life.set(r.id, { t: Date.now(), alive: true }); });
     this.emit();
     try { await this.backend.insert(table, full); }
-    catch (e) { full.forEach(r => this.removeRow(table, r.id)); this.emit(); throw e; }
+    catch (e) { full.forEach(r => { this.removeRow(table, r.id); this._life.delete(r.id); }); this.emit(); throw e; }
     return full;
   },
 
@@ -276,10 +285,13 @@ export const store = {
   async remove(table, id) {
     const prevItems = [...this.state.items];
     const prevRow = this.find(table, id);
+    const cascade = table === 'activities' ? this.state.items.filter(i => i.activity_id === id).map(i => i.id) : [];
     this.removeRow(table, id);
+    [id, ...cascade].forEach(x => this._life.set(x, { t: Date.now(), alive: false }));
     this.emit();
     try { await this.backend.remove(table, id); }
     catch (e) {
+      [id, ...cascade].forEach(x => this._life.delete(x));
       if (prevRow) this.applyRow(table, prevRow);
       this.state.items = prevItems;
       this.emit();
