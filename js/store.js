@@ -28,6 +28,21 @@ class LocalBackend {
     const d = this.read();
     return { trip: d.trip, activities: d.activities, plan_items: d.plan_items, day_meta: d.day_meta, change_log: d.change_log };
   }
+  caps = { v2: true };
+  async setMemberName() {}
+  async deleteDay(_tripId, date, deleteItems) {
+    const d = this.read(), t = d.trip;
+    const idx = Math.round((new Date(date + 'T12:00:00') - new Date(t.start_date + 'T12:00:00')) / 864e5);
+    if (idx < 3) throw new Error('Die ersten drei Tage sind geschützt und können nicht gelöscht werden.');
+    if (idx !== t.num_days - 1) throw new Error('Es kann nur der letzte zusätzliche Tag gelöscht werden.');
+    const n = d.plan_items.filter(i => i.day_date === date).length;
+    if (n > 0 && !deleteItems) throw new Error(`Der Tag enthält ${n} Aktivität(en).`);
+    d.plan_items = d.plan_items.filter(i => i.day_date !== date);
+    d.day_meta = d.day_meta.filter(m => m.day_date !== date);
+    t.num_days -= 1; t.version += 1; t.updated_at = new Date().toISOString();
+    this.write(d);
+    return { ...t };
+  }
   async insert(table, rows) {
     const d = this.read(); const arr = Array.isArray(rows) ? rows : [rows];
     for (const r of arr) {
@@ -42,6 +57,9 @@ class LocalBackend {
     const d = this.read();
     const row = table === 'trips' ? d.trip : d[table].find(r => r.id === id);
     if (!row || row.version !== version) return null;
+    if (table === 'trips' && patch.num_days != null && patch.num_days < d.trip.num_days) {
+      throw new Error('Tage werden nur über „Tag löschen“ entfernt.');
+    }
     Object.assign(row, patch, { version: row.version + 1, updated_at: new Date().toISOString() });
     this.write(d);
     return { ...row };
@@ -61,7 +79,7 @@ class LocalBackend {
 
 /* ------------------------------------------------------------------ */
 class SupaBackend {
-  constructor(url, key) { this.mode = 'supabase'; this.url = url; this.anon = key; }
+  constructor(url, key) { this.mode = 'supabase'; this.url = url; this.anon = key; this.caps = { v2: false }; }
   async init() {
     const { createClient } = await import(SUPABASE_CDN);
     this.sb = createClient(this.url, this.anon, {
@@ -74,6 +92,30 @@ class SupaBackend {
       if (error) throw new Error('Anonyme Anmeldung fehlgeschlagen: ' + error.message +
         ' (Supabase: Authentication → Sign In / Providers → "Allow anonymous sign-ins" aktivieren)');
     }
+    // Ist das Datenbank-Update v2 (Status, Ersteller, Tag löschen) eingespielt?
+    const [p1, p2] = await Promise.all([
+      this.sb.from('plan_items').select('status').limit(1),
+      this.sb.from('activities').select('created_by').limit(1)
+    ]);
+    this.caps = { v2: !p1.error && !p2.error };
+  }
+  _clean(table, rows, restore) {
+    return rows.map(r => {
+      const o = { ...r };
+      if (!restore) { delete o.created_by; delete o.created_at; }      // Ersteller setzt der Server
+      if (!this.caps.v2) { delete o.status; delete o.created_by; }
+      return o;
+    });
+  }
+  async setMemberName(tripId, name) {
+    if (!this.caps.v2) return;
+    const { error } = await this.sb.rpc('set_member_name', { p_trip: tripId, p_name: name });
+    if (error) throw error;
+  }
+  async deleteDay(tripId, date, deleteItems) {
+    const { data, error } = await this.sb.rpc('delete_trip_day', { p_trip: tripId, p_date: date, p_delete_items: !!deleteItems });
+    if (error) throw error;
+    return data;
   }
   async createTrip(name, start) {
     const { data, error } = await this.sb.rpc('create_trip', { p_name: name, p_start: start });
@@ -95,11 +137,13 @@ class SupaBackend {
     for (const r of [tr, a, i, m, l]) if (r.error) throw r.error;
     return { trip: tr.data, activities: a.data, plan_items: i.data, day_meta: m.data, change_log: l.data };
   }
-  async insert(table, rows) {
-    const { error } = await this.sb.from(table).insert(rows);
+  async insert(table, rows, opts = {}) {
+    const payload = ['activities', 'plan_items'].includes(table) ? this._clean(table, rows, opts.restore) : rows;
+    const { error } = await this.sb.from(table).insert(payload);
     if (error) throw error;
   }
   async update(table, id, version, patch) {
+    if (!this.caps.v2) { patch = { ...patch }; delete patch.status; }
     const { data, error } = await this.sb.from(table).update(patch).eq('id', id).eq('version', version).select();
     if (error) throw error;
     return data && data[0] ? data[0] : null; // null = Konflikt oder gelöscht
@@ -139,6 +183,7 @@ export const store = {
   state: { trip: null, activities: [], items: [], meta: [], log: [] },
   _l: new Set(),
   _q: new Map(),
+  caps: { v2: true },
   _life: new Map(),   // id -> { t, alive }: letzte lokale Einfüge-/Löschaktion (gegen verspätete Realtime-Echos)
   onConflict: null,
 
@@ -155,6 +200,7 @@ export const store = {
       this.mode = 'local';
     }
     await this.backend.init();
+    this.caps = this.backend.caps || { v2: true };
   },
 
   async createTrip(name, start, seed) {
@@ -162,7 +208,7 @@ export const store = {
     await this.open(trip);
     if (seed) {
       await this.insert('activities', seed.activities);
-      await this.insert('plan_items', seed.items);
+      await this.insert('plan_items', seed.items.map(i => ({ ...i, status: i.enabled === false ? 'paused' : 'planned' })));
       this.log('hat die Reise angelegt');
     }
     return trip;
@@ -233,17 +279,19 @@ export const store = {
   },
 
   /* ---------- Schreiben ---------- */
-  async insert(table, rows) {
+  // opts.restore: gelöschte Zeile mit ihrem ursprünglichen Ersteller wiederherstellen (Rückgängig)
+  async insert(table, rows, opts = {}) {
     const arr = Array.isArray(rows) ? rows : [rows];
     const now = new Date().toISOString();
+    const creator = ['activities', 'plan_items'].includes(table) ? { created_by: this.user, created_at: now } : {};
     const full = arr.map(r => ({
       id: uid(), trip_id: this.state.trip.id,
-      ...(table === 'change_log' ? { at: now, by_name: this.user } : { version: 1, updated_by: this.user, updated_at: now }),
+      ...(table === 'change_log' ? { at: now, by_name: this.user } : { version: 1, updated_by: this.user, updated_at: now, ...creator }),
       ...r
     }));
     full.forEach(r => { this.applyRow(table, r); this._life.set(r.id, { t: Date.now(), alive: true }); });
     this.emit();
-    try { await this.backend.insert(table, full); }
+    try { await this.backend.insert(table, full, opts); }
     catch (e) { full.forEach(r => { this.removeRow(table, r.id); this._life.delete(r.id); }); this.emit(); throw e; }
     return full;
   },
@@ -258,6 +306,7 @@ export const store = {
     return p;
   },
   async _doUpdate(table, id, patch) {
+    patch = { ...patch }; delete patch.created_by; delete patch.created_at;   // Ersteller ist unveränderlich
     const cur = this.find(table, id);
     if (!cur) throw new Error('Eintrag existiert nicht mehr.');
     const prevRow = { ...cur };
@@ -297,6 +346,25 @@ export const store = {
       this.emit();
       throw e;
     }
+  },
+
+  // Zusätzlichen letzten Tag löschen (Prüfung zusätzlich in der Datenbank bzw. im Testmodus im Backend)
+  async deleteDay(date, deleteItems) {
+    if (!this.caps.v2) throw new Error('Dafür ist das Datenbank-Update v2 nötig (siehe README).');
+    const gone = this.state.items.filter(i => i.day_date === date).map(i => i.id);
+    const meta = this.state.meta.filter(m => m.day_date === date).map(m => m.id);
+    const trip = await this.backend.deleteDay(this.state.trip.id, date, deleteItems);
+    [...gone, ...meta].forEach(x => this._life.set(x, { t: Date.now(), alive: false }));
+    this.state.items = this.state.items.filter(i => i.day_date !== date);
+    this.state.meta = this.state.meta.filter(m => m.day_date !== date);
+    this.state.trip = trip;
+    this.emit();
+    return trip;
+  },
+
+  async setName(name) {
+    this.user = name;
+    try { await this.backend.setMemberName(this.state.trip.id, name); } catch (e) { console.warn(e); }
   },
 
   log(text) {

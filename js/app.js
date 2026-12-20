@@ -90,6 +90,35 @@ function layout(items) {
   flush();
   return out;
 }
+/* ---------- Status einer Aktivität im Plan ----------
+   Geplant  = vorgesehen, noch nicht erledigt (zählt zu Zeit und Kosten)
+   Pausiert = zurückgestellt: bleibt gespeichert und sichtbar, zählt aber NICHT zu Zeit/Kosten und blockiert keine Zeit
+   Fertig   = erledigt (bleibt im Plan, zählt weiter)
+   Technisch: Spalte "status" (v2); "enabled" bleibt als Spiegel (false nur bei Pausiert) für alle bestehenden Auswertungen. */
+const STATUS = {
+  planned: { label: 'Geplant', icon: '', help: 'Vorgesehen, aber noch nicht erledigt. Zählt zu Zeit und Kosten.' },
+  paused:  { label: 'Pausiert', icon: '⏸', help: 'Vorübergehend zurückgestellt. Bleibt gespeichert und sichtbar (gestrichelt), zählt aber nicht zu Zeit und Kosten. Jederzeit wieder auf „Geplant“ stellbar.' },
+  done:    { label: 'Fertig', icon: '✓', help: 'Erledigt. Bleibt im Plan (mit Häkchen) und zählt weiter zu Zeit und Kosten.' }
+};
+const statusOf = it => (it.status === 'paused' || it.enabled === false) ? 'paused' : it.status === 'done' ? 'done' : 'planned';
+const statusPatch = st => (store.caps.v2 ? { status: st, enabled: st !== 'paused' } : { enabled: st !== 'paused' });
+
+/* ---------- Tage ---------- */
+const ORIGINAL_DAYS = 3;       // 21.–23.12. sind fest vorgegeben und geschützt (zusätzlich in der Datenbank erzwungen)
+const dayIdx = d => days().indexOf(d);
+const canDeleteDay = d => store.caps.v2 && dayIdx(d) >= ORIGINAL_DAYS && dayIdx(d) === S().trip.num_days - 1;
+const dayProtectedWhy = d => dayIdx(d) < ORIGINAL_DAYS ? 'Die ersten drei Tage (21.–23.12.) sind geschützt und können nicht gelöscht werden.'
+  : !store.caps.v2 ? 'Dafür ist das Datenbank-Update v2 nötig (siehe README).'
+  : 'Es kann nur der letzte zusätzliche Tag gelöscht werden. Lösche zuerst die späteren Tage.';
+
+/* ---------- Ersteller / letzte Bearbeitung ---------- */
+const stamp = iso => iso ? new Date(iso).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' Uhr' : '';
+function authorBox(c, ...rows) {      // c = Zeile mit created_*; rows = Zeilen, aus denen die letzte Änderung stammt
+  const last = rows.filter(Boolean).sort((a, b) => (b.updated_at || '') < (a.updated_at || '') ? -1 : 1)[0] || {};
+  const line = (label, name, at) => `<div><b>${label}</b>${name ? esc(name) : '<span class="na">Nicht verfügbar</span>'}${at ? ' – ' + stamp(at) : ''}</div>`;
+  return `<div class="author">${line('Erstellt:', c.created_by, c.created_at)}${line('Zuletzt bearbeitet:', last.updated_by, last.updated_at)}</div>`;
+}
+
 const priceLabel = a => {
   if (a.price == null || a.price === '') return '';
   if (+a.price === 0) return 'kostenlos';
@@ -253,6 +282,7 @@ function enter() {
   const ds = days(), today = new Date().toISOString().slice(0, 10);
   ui.day = ds.includes(today) ? today : ds[0];
   store.on(scheduleRender);
+  store.setName(store.user);           // Anzeigename dem angemeldeten Mitreisenden zuordnen (Ersteller/Bearbeiter)
   store.onConflict = () => toast('Gleichzeitige Änderung wurde automatisch zusammengeführt.');
   bind();
   render();
@@ -291,6 +321,7 @@ function renderHeader() {
   el.className = 'sync ' + st;
   $('#sync-text').textContent = st === 'live' ? 'Live synchronisiert' : st === 'local' ? 'Lokaler Testmodus' : 'Offline, verbinde neu …';
   $('#local-banner').hidden = store.mode !== 'local';
+  $('#db-banner').hidden = !(store.mode === 'supabase' && !store.caps.v2);
   renderHistory();
 }
 
@@ -312,9 +343,14 @@ function renderPlan() {
   const w = weatherFor(date), bad = isBad(w);
   const m = metaOf(date);
 
-  const chips = days().map(d => {
-    const n = S().items.filter(i => i.day_date === d && i.enabled).length;
-    return `<button type="button" class="day-chip ${d === date ? 'active' : ''}" data-day="${d}">${dayShort(d)}<small>${n} geplant</small></button>`;
+  const trash = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 10v6M14 10v6"/></svg>';
+  const chips = days().map((d, i) => {
+    const n = S().items.filter(i2 => i2.day_date === d && i2.enabled).length;
+    const extra = i >= ORIGINAL_DAYS && store.caps.v2;
+    const del = !extra ? '' : canDeleteDay(d)
+      ? `<button type="button" class="chip-del" data-del-day="${d}" aria-label="${dayShort(d)} löschen" title="Zusätzlichen Tag löschen">${trash}</button>`
+      : `<button type="button" class="chip-del off" data-del-day="${d}" aria-label="${dayShort(d)} kann noch nicht gelöscht werden" title="Zuerst die späteren Tage löschen">${trash}</button>`;
+    return `<span class="chip-wrap ${del ? 'has-del' : ''}"><button type="button" class="day-chip ${d === date ? 'active' : ''}" data-day="${d}">${dayShort(d)}<small>${n} geplant</small></button>${del}</span>`;
   }).join('') + (S().trip.num_days < 30 ? '<button type="button" class="day-chip add" data-act="add-day" aria-label="Tag hinzufügen">＋</button>' : '');
 
   let wxHtml = '';
@@ -354,7 +390,16 @@ function renderPlan() {
       <div class="small muted">${m && m.updated_by ? `Zuletzt von ${esc(m.updated_by)} ${ago(m.updated_at)}` : 'Wird automatisch gespeichert und mit allen geteilt.'}</div>
     </div>
     <button type="button" class="fab" id="fab" aria-label="Aktivität hinzufügen">＋</button>`;
+  fitBlocks();
 }
+// Blöcke nach ihrer tatsächlichen Breite anpassen, damit Texte und Griff sich nie überlagern
+function fitBlocks() {
+  document.querySelectorAll('#pane-plan .block').forEach(b => {
+    const w = b.clientWidth;
+    b.classList.toggle('w-sm', w < 190); b.classList.toggle('w-xs', w < 130); b.classList.toggle('w-xxs', w < 80);
+  });
+}
+window.addEventListener('resize', debounce(fitBlocks, 80));
 
 function timelineHTML(date, items, win, bad) {
   const H = (win.e - win.s) * PPM, lay = layout(items);
@@ -366,21 +411,23 @@ function timelineHTML(date, items, win, bad) {
     h += `<div class="free" style="top:${(a - win.s) * PPM + 2}px;height:${(b - a) * PPM - 4}px">＋ Frei · ${fmtDur(b - a)}</div>`;
   }
   for (const it of items) {
-    const act = actOf(it), cat = catOf(act.category), l = lay.get(it.id);
+    const act = actOf(it), cat = catOf(act.category), l = lay.get(it.id), stt = statusOf(it);
     const st = Math.max(it.start_min, win.s);
     const top = (st - win.s) * PPM;
-    const hgt = Math.max(20, (Math.min(endOf(it), win.e) - st) * PPM - 2);   // Mindesthöhe in Pixeln (nicht in Minuten), sonst überdeckt ein kurzer Block den nächsten
+    const hgt = Math.max(20, (Math.min(endOf(it), win.e) - st) * PPM - 2);   // Mindesthöhe in Pixeln
     const wpc = 100 / l.lanes;
-    const short = hgt < 50;
+    const dens = hgt < 50 ? 'short' : hgt < 66 ? 'compact' : '';          // je nach Höhe weniger Zeilen, nie überlappende Texte
     const tags = [];
+    if (stt === 'paused') tags.push('<span class="tag">Pausiert</span>');
+    if (stt === 'done') tags.push('<span class="tag done">✓ Fertig</span>');
     if (act.effort && act.effort !== 'leicht') tags.push(`<span class="tag ${EFFORTS[act.effort].cls}">${EFFORTS[act.effort].short}</span>`);
     if (act.weather_dep) tags.push(`<span class="tag ${bad ? 'bad' : 'wx'}">${bad ? '⚠︎' : '☂︎'} Wetter</span>`);
     if (act.optional) tags.push('<span class="tag opt">Optional</span>');
-    if (!it.enabled) tags.push('<span class="tag">pausiert</span>');
-    h += `<div class="block cat-${esc(act.category)} ${it.enabled ? '' : 'off'} ${short ? 'short' : ''}" data-id="${it.id}"
+    const ico = stt === 'paused' ? '<span class="st st-p" title="Pausiert">⏸</span>' : stt === 'done' ? '<span class="st st-d" title="Fertig">✓</span>' : '';
+    h += `<div class="block cat-${esc(act.category)} ${stt === 'paused' ? 'off' : ''} ${stt === 'done' ? 'done' : ''} ${dens}" data-id="${it.id}" data-status="${stt}"
       style="top:${top}px;height:${hgt}px;left:calc(${l.lane * wpc}% + 1px);width:calc(${wpc}% - 3px)">
-      <div class="b-title">${cat.icon} ${esc(act.name)}</div>
-      <div class="b-time">${fmtTime(it.start_min)}–${fmtTime(endOf(it))}${short ? '' : ' · ' + fmtDur(it.duration_min)}</div>
+      <div class="b-title">${ico}${cat.icon} ${esc(act.name)}</div>
+      <div class="b-time">${fmtTime(it.start_min)}–${fmtTime(endOf(it))}${dens === 'short' ? '' : `<span class="dur"> · ${fmtDur(it.duration_min)}</span>`}</div>
       <div class="b-tags">${tags.join('')}</div>
       <button type="button" class="grip" aria-label="Verschieben">⠿</button></div>`;
   }
@@ -431,7 +478,7 @@ function renderLibList() {
 
 function tileHTML(a) {
   const cat = catOf(a.category), d = distFromHotel(a);
-  const where = S().items.filter(i => i.activity_id === a.id).map(i => dayShort(i.day_date) + ' ' + fmtTime(i.start_min)).join(', ');
+  const where = S().items.filter(i => i.activity_id === a.id).map(i => dayShort(i.day_date) + ' ' + fmtTime(i.start_min) + (statusOf(i) === 'planned' ? '' : ` (${STATUS[statusOf(i)].label.toLowerCase()})`)).join(', ');
   const tags = [`<span class="tag ${EFFORTS[a.effort || 'leicht'].cls}">${EFFORTS[a.effort || 'leicht'].short}</span>`];
   if (a.weather_dep) tags.push('<span class="tag wx">☂︎ Wetterabhängig</span>');
   if (a.indoor) tags.push('<span class="tag in">Indoor</span>');
@@ -596,7 +643,12 @@ function openItem(id) {
       <label class="f">Dauer (Minuten)<div class="stepper"><button type="button" id="d-minus" aria-label="15 Minuten kürzer">−15</button>
         <input type="number" id="i-dur" min="5" max="1440" step="5" inputmode="numeric" value="${it.duration_min}"><button type="button" id="d-plus" aria-label="15 Minuten länger">+15</button></div></label>
       <label class="f">Eigene Notiz (z. B. Buchungsnummer)<textarea id="i-note" placeholder="…">${esc(it.note || '')}</textarea></label>
-      <label class="check"><input type="checkbox" id="i-en" ${it.enabled ? 'checked' : ''}> Aktiv (zählt zu Zeit und Kosten)</label>
+      <fieldset class="statbox" role="radiogroup" aria-label="Status">
+        <legend>Status</legend>
+        <div class="opt-seg">${Object.entries(STATUS).map(([k, v]) => `<label class="opt"><input type="radio" name="i-st" value="${k}" ${statusOf(it) === k ? 'checked' : ''} ${k === 'done' && !store.caps.v2 ? 'disabled' : ''}><span>${v.icon ? v.icon + ' ' : ''}${v.label}</span></label>`).join('')}</div>
+        <p class="small muted" id="i-st-help">${STATUS[statusOf(it)].help}</p>
+        ${store.caps.v2 ? '' : '<p class="small muted">„Fertig“ benötigt das Datenbank-Update v2 (siehe README).</p>'}
+      </fieldset>
       ${real ? '<button type="button" class="btn secondary wide" id="i-more">Weitere Details (Preis, Adresse, Link …)</button>' : ''}
       <div class="sheet-actions">
         <button type="submit" class="btn primary" id="i-save">Speichern</button>
@@ -604,14 +656,15 @@ function openItem(id) {
         <button type="button" class="btn ghost" data-close>Schließen</button>
       </div>
     </form>
-    <p class="small muted" id="f-meta">${it.updated_by ? `Zuletzt geändert von ${esc(it.updated_by)} ${ago(it.updated_at)}` : ''}</p>`,
+    <div id="f-meta">${authorBox(it, it, real ? S().activities.find(x => x.id === it.activity_id) : null)}</div>`,
   d => {
     const q = s => d.querySelector(s);
     const vals = () => ({
       name: q('#i-name').value.trim(), desc: q('#i-desc').value.trim(), cat: q('#i-cat').value,
       day: q('#i-day').value, start: q('#i-start').value, dur: q('#i-dur').value,
-      note: q('#i-note').value.trim(), en: q('#i-en').checked
+      note: q('#i-note').value.trim(), st: (q('input[name=i-st]:checked') || {}).value || 'planned'
     });
+    d.querySelectorAll('input[name=i-st]').forEach(r => r.onchange = () => { q('#i-st-help').textContent = STATUS[r.value].help; });
     const initial = JSON.stringify(vals());
     const dirty = () => JSON.stringify(vals()) !== initial;
     d.guard = () => !dirty() || confirm('Ungespeicherte Änderungen verwerfen?');
@@ -634,7 +687,9 @@ function openItem(id) {
       const start = clamp(parseTime(v.start), 0, 1439);
       const wanted = clamp(Math.round(+v.dur || cur.duration_min), 5, 1440);
       const dur = Math.min(wanted, 1440 - start);
-      const itemPatch = diff({ day_date: v.day, start_min: start, duration_min: dur, note: v.note || null, enabled: v.en }, cur);
+      const oldSt = statusOf(cur);
+      const itemPatch = diff({ day_date: v.day, start_min: start, duration_min: dur, note: v.note || null }, cur);
+      if (v.st !== oldSt) Object.assign(itemPatch, statusPatch(v.st));
       const actPatch = A ? diff({ name: v.name, description: v.desc || null, category: v.cat }, A) : {};
       const labels = [];
       if (actPatch.name !== undefined) labels.push('Titel');
@@ -644,7 +699,7 @@ function openItem(id) {
       if (itemPatch.start_min !== undefined) labels.push('Startzeit');
       if (itemPatch.duration_min !== undefined) labels.push('Dauer');
       if (itemPatch.note !== undefined) labels.push('Notiz');
-      if (itemPatch.enabled !== undefined) labels.push('Status');
+      if (v.st !== oldSt) labels.push('Status');
       if (!labels.length) { if (!keepOpen) { d.close(); toast('Keine Änderungen'); } return true; }
       const name = (A && v.name) || actOf(cur).name;
       const moved = itemPatch.day_date !== undefined || itemPatch.start_min !== undefined;
@@ -652,7 +707,9 @@ function openItem(id) {
       if (Object.keys(actPatch).length) ops.push(['activities', A.id, actPatch]);
       if (Object.keys(itemPatch).length) ops.push(['plan_items', cur.id, itemPatch]);
       try {
-        await editRows(labels.length === 1 ? `${labels[0]} von „${name}“ geändert` : `„${name}“ bearbeitet`, ops, { undo: cur.day_date, redo: v.day });
+        const label = labels.length === 1 && labels[0] === 'Status' ? `Status von „${name}“: ${STATUS[oldSt].label} → ${STATUS[v.st].label}`
+          : labels.length === 1 ? `${labels[0]} von „${name}“ geändert` : `„${name}“ bearbeitet`;
+        await editRows(label, ops, { undo: cur.day_date, redo: v.day });
       } catch (e) { fail(e); return false; }
       store.log(`hat „${name}“ bearbeitet (${labels.join(', ')}${moved ? ` → ${dayShort(v.day)} ${fmtTime(start)}` : ''})`);
       ui.day = v.day; render();
@@ -713,7 +770,7 @@ async function planActivity(act, date, start, dur, opts = {}) {
   const duration = clamp(dur || act.duration_min, 5, 1440);
   const s = clamp(start, 0, 1440 - Math.min(duration, 1435));
   try {
-    const [row] = await store.insert('plan_items', { activity_id: act.id, day_date: date, start_min: s, duration_min: Math.min(duration, 1440 - s), enabled: true, note: null });
+    const [row] = await store.insert('plan_items', { activity_id: act.id, day_date: date, start_min: s, duration_min: Math.min(duration, 1440 - s), enabled: true, status: 'planned', note: null });
     const snap = plain(row);
     const cmd = {
       label: `„${act.name}“ eingeplant`, days: { undo: date, redo: date },
@@ -780,11 +837,11 @@ function openAct(id) {
     ${tagsFor(a)}
     ${a.description ? `<p>${esc(a.description)}</p>` : ''}
     ${infoRows(a)}${linkBtns(a)}
-    ${where.length ? `<p class="small"><b>Eingeplant:</b> ${where.map(i => `${dayShort(i.day_date)} ${fmtTime(i.start_min)}${i.enabled ? '' : ' (pausiert)'}`).join(', ')}</p>` : ''}
+    ${where.length ? `<p class="small"><b>Eingeplant:</b> ${where.map(i => `${dayShort(i.day_date)} ${fmtTime(i.start_min)}${statusOf(i) === 'planned' ? '' : ` (${STATUS[statusOf(i)].label.toLowerCase()})`}`).join(', ')}</p>` : ''}
     <div class="row"><button type="button" class="btn grow" id="a-plan">Einplanen</button>
       <button type="button" class="btn secondary" id="a-edit">Bearbeiten</button>
       <button type="button" class="btn danger" id="a-del">Löschen</button></div>
-    <p class="small muted">${a.updated_by ? `Zuletzt geändert von ${esc(a.updated_by)} ${ago(a.updated_at)}` : ''}</p>`,
+    ${authorBox(a, a)}`,
   d => {
     d.querySelector('#a-plan').onclick = () => openPlanSheet(a.id);
     d.querySelector('#a-edit').onclick = () => openActForm(a);
@@ -831,7 +888,8 @@ function openActForm(act, preset = {}) {
       <label class="f">Bild (Foto auswählen oder Bild-Link)<input id="a-file" type="file" accept="image/*"></label>
       <input class="input" id="a-img" type="url" placeholder="https://… (Bild-Link, optional)" value="${esc(imgOk(a.image_url) && !/^data:/.test(a.image_url) ? a.image_url : '')}">
       <div class="row" style="margin-top:14px"><button type="submit" class="btn grow">Speichern</button><button type="button" class="btn ghost" data-close>Abbrechen</button></div>
-    </form>`,
+    </form>
+    ${act ? authorBox(act, act) : ''}`,
   d => {
     const q = s => d.querySelector(s);
     q('#a-file').onchange = e => {
@@ -923,7 +981,7 @@ function openName() {
   d => {
     d.querySelector('#n-go').onclick = () => {
       const n = d.querySelector('#n-name').value.trim(); if (!n) return;
-      store.user = n; localStorage.setItem('atp-name', n); d.close(); render();
+      localStorage.setItem('atp-name', n); store.setName(n); d.close(); render();
     };
   });
 }
@@ -945,9 +1003,76 @@ async function setMeta(date, patch) {
   } catch (e) { fail(e); }
 }
 async function addDay() {
-  const t = S().trip;
-  try { await store.update('trips', t.id, { num_days: t.num_days + 1 }); store.log('hat einen Reisetag hinzugefügt'); ui.day = days()[t.num_days]; render(); }
-  catch (e) { fail(e); }
+  const t = S().trip, date = addDays(t.start_date, t.num_days), prevLast = days()[t.num_days - 1];
+  try {
+    await store.update('trips', t.id, { num_days: t.num_days + 1 });
+    store.log('hat einen Reisetag hinzugefügt');
+    ui.day = date; render();
+    if (store.caps.v2) record({
+      label: `Tag ${dayShort(date)} hinzugefügt`, days: { undo: prevLast, redo: date },
+      undo: async () => {
+        if (dayItems(date).length) throw new Error('Der Tag enthält inzwischen Aktivitäten und wird nicht gelöscht.');
+        await store.deleteDay(date, false);
+      },
+      redo: async () => {
+        const cur = S().trip;
+        if (addDays(cur.start_date, cur.num_days) !== date) throw new Error('Der Tag kann nicht mehr an dieser Stelle hinzugefügt werden.');
+        await store.update('trips', cur.id, { num_days: cur.num_days + 1 });
+      }
+    });
+  } catch (e) { fail(e); }
+}
+
+/* ---------- Zusätzlichen Tag löschen (mit Sicherheitsabfrage) ---------- */
+async function openDayDelete(date) {
+  if (!canDeleteDay(date)) return toast(dayProtectedWhy(date), 'err');
+  try { await store.resync(); } catch {}
+  if (!canDeleteDay(date)) return render();
+  const its = dayItems(date), n = its.length;
+  sheet(`${head('🗑️', `${dayLong(date)} löschen?`)}
+    ${n ? `<div class="banner warn"><b>Achtung:</b> An diesem Tag ${n === 1 ? 'ist 1 Aktivität' : `sind ${n} Aktivitäten`} eingeplant. Sie werden mit dem Tag aus dem Plan entfernt.</div>
+      <ul class="dd-list">${its.slice(0, 8).map(i => `<li>${fmtTime(i.start_min)} · ${esc(actOf(i).name)}</li>`).join('')}${n > 8 ? `<li class="muted">… und ${n - 8} weitere</li>` : ''}</ul>`
+      : '<p>Dieser Tag ist leer.</p>'}
+    <p class="small muted">${n ? 'Die Aktivitäten selbst bleiben in der Ideen-Bibliothek und können neu eingeplant werden. ' : ''}Mit „Rückgängig“ (oben) lässt sich das Löschen zurücknehmen. Die Tage 21.–23.12. sind geschützt.</p>
+    <div class="sheet-actions two">
+      <button type="button" class="btn danger" id="dd-go">${n ? `Tag samt ${n === 1 ? '1 Aktivität' : `${n} Aktivitäten`} löschen` : 'Tag löschen'}</button>
+      <button type="button" class="btn ghost" data-close>Abbrechen</button></div>`,
+  d => {
+    d.querySelector('#dd-go').onclick = async ev => {
+      ev.target.disabled = true;
+      try { await store.resync(); } catch {}
+      if (dayItems(date).length !== n) { toast('Der Tag wurde inzwischen verändert. Bitte erneut prüfen.', 'err'); return openDayDelete(date); }
+      d.close(); deleteDayFlow(date);
+    };
+  });
+}
+async function deleteDayFlow(date) {
+  if (!canDeleteDay(date)) return toast(dayProtectedWhy(date), 'err');
+  const snapItems = plain(dayItems(date)), snapMeta = metaOf(date) ? plain(metaOf(date)) : null, n = snapItems.length;
+  const before = days()[dayIdx(date) - 1];
+  try { await store.deleteDay(date, n > 0); }
+  catch (e) { render(); return fail(e); }
+  store.log(`hat den Tag ${dayShort(date)} gelöscht${n ? ` (${n} Aktivität${n === 1 ? '' : 'en'} aus dem Plan entfernt)` : ''}`);
+  if (ui.day === date) ui.day = before;
+  if (ui.mapDay === date) ui.mapDay = 'all';
+  record({
+    label: `Tag ${dayShort(date)} gelöscht`, days: { undo: date, redo: before },
+    undo: async () => {
+      const t = S().trip;
+      if (addDays(t.start_date, t.num_days) !== date) throw new Error('Der Tag kann nicht mehr an dieser Stelle wiederhergestellt werden.');
+      await store.update('trips', t.id, { num_days: t.num_days + 1 });
+      try {
+        if (snapMeta) await store.insert('day_meta', { ...snapMeta, version: 1 }, { restore: true });
+        if (snapItems.length) await store.insert('plan_items', snapItems.map(i => ({ ...i, version: 1 })), { restore: true });
+      } catch (e) { try { await store.deleteDay(date, true); } catch {} throw e; }
+    },
+    redo: async () => {
+      if (dayItems(date).length !== snapItems.length) throw new Error('Der Tag wurde inzwischen verändert und wird nicht gelöscht.');
+      await store.deleteDay(date, snapItems.length > 0);
+    }
+  });
+  render();
+  toast(n ? `Tag gelöscht (${n} Aktivität${n === 1 ? '' : 'en'} entfernt)` : 'Tag gelöscht');
 }
 
 /* =====================================================================
@@ -986,6 +1111,7 @@ function onClick(e) {
   const t = e.target; let el;
   if (dlg.open && dlg.contains(t)) return;
   if ((el = t.closest('[data-tab]'))) return setTab(el.dataset.tab);
+  if ((el = t.closest('[data-del-day]'))) return openDayDelete(el.dataset.delDay);
   if ((el = t.closest('[data-day]'))) { ui.day = el.dataset.day; return render(); }   // bewusst ohne Scrollen
   if (t.closest('[data-act="add-day"]')) return addDay();
   if (t.closest('[data-act="invite"]')) return openInvite();

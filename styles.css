@@ -175,20 +175,33 @@ label.f > input:focus, label.f > select:focus, label.f > textarea:focus, .input:
   display: flex; flex-direction: column; justify-content: flex-start; gap: 1px;
 }
 .block:hover { box-shadow: 0 4px 12px rgba(0,0,0,.14); }
-.block .b-title { font-weight: 700; font-size: .88rem; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.block .b-time { font-size: .74rem; color: var(--muted); font-weight: 600; white-space: nowrap; }
-.block .b-tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
-.block .b-tags .tag { font-size: .65rem; padding: 1px 6px; }
+/* Kinder dürfen nie schrumpfen (sonst wird der Titel zusammengedrückt) – zu langer Inhalt wird abgeschnitten bzw. ausgeblendet */
+.block > * { flex: none; min-width: 0; max-width: 100%; }
+.block .b-title { font-weight: 700; font-size: .88rem; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.block .b-time { font-size: .74rem; line-height: 1.25; color: var(--muted); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.block .b-tags { display: flex; gap: 4px; flex-wrap: nowrap; overflow: hidden; margin-top: 2px; min-height: 0; }
+.block .b-tags:empty { display: none; }
+.block .b-tags .tag { font-size: .65rem; padding: 1px 6px; flex: none; }
+.block.compact .b-tags { display: none; }
 .block.short { flex-direction: row; align-items: center; gap: 8px; padding-top: 0; padding-bottom: 0; }
 .block.short .b-tags { display: none; }
-.block.short .b-title { min-width: 0; flex: 0 1 auto; }
-.block.short .b-time { flex: none; }
-.block.flash { animation: flash 1.6s ease-out 1; }
-@keyframes flash { 0%, 40% { box-shadow: 0 0 0 4px var(--gold), 0 6px 16px rgba(0,0,0,.2); } 100% { box-shadow: 0 1px 4px rgba(0,0,0,.08); } }
-.block.off { opacity: .55; background: repeating-linear-gradient(135deg, #fff, #fff 6px, #f1ece0 6px, #f1ece0 12px); border-style: dashed; border-left-style: solid; }
-.block.off .b-title { text-decoration: line-through; }
+.block.short .b-title { flex: 1 1 0; }
+.block.short .b-time { flex: 0 1 auto; }
+.block .st { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; font-size: .62rem; font-weight: 800; margin-right: 5px; vertical-align: 1px; line-height: 1; }
+.block .st-p { background: var(--beige-300); color: var(--green-800); }
+.block .st-d { background: var(--green-500); color: #fff; }
+.block.off { opacity: .6; background: repeating-linear-gradient(135deg, #fff, #fff 6px, #f1ece0 6px, #f1ece0 12px); border-style: dashed; border-left-style: solid; }
+.block.done { background: color-mix(in srgb, var(--green-500) 11%, #fff); }
+.tag.done { background: #dff1e3; color: #1f6b3a; }
+/* schmale Spalten (mehrere Aktivitäten gleichzeitig) und schmale Bildschirme: Klassen w-sm/w-xs/w-xxs setzt fitBlocks() in app.js nach der gemessenen Breite */
+.block.w-sm .b-time .dur { display: none; }
+.block.w-xs { padding-right: 28px; }
+.block.w-xs .grip { width: 26px; font-size: 1rem; }
+.block.w-xs.short .b-time { display: none; }
+.block.w-xs .b-title { font-size: .82rem; }
+.block.w-xxs .b-time, .block.w-xxs .st { display: none; }
 .block.dragsrc { opacity: .25; }
-.grip { position: absolute; right: 0; top: 0; bottom: 0; width: 38px; border: 0; background: transparent; color: color-mix(in srgb, var(--c) 70%, #000); font-size: 1.2rem; touch-action: none; cursor: grab; display: flex; align-items: center; justify-content: center; }
+.grip { position: absolute; right: 0; top: 0; bottom: 0; width: 38px; padding: 0; border: 0; background: transparent; color: color-mix(in srgb, var(--c) 70%, #000); font-size: 1.2rem; touch-action: none; cursor: grab; display: flex; align-items: center; justify-content: center; }
 .cat-schloss { --c: #9a5b3f; } .cat-natur { --c: #4f8a63; } .cat-winter { --c: #4f7fa0; } .cat-erlebnis { --c: #c2802f; }
 .cat-wellness { --c: #8b6bb0; } .cat-essen { --c: #c0563e; } .cat-cafe { --c: #a9794d; } .cat-stadt { --c: #6b6f8f; }
 .cat-aussicht { --c: #2f8a8a; } .cat-reise { --c: #6a7b70; } .cat-sonstiges { --c: #8a8a6a; }
@@ -292,3 +305,34 @@ dialog[open] ~ #toast { bottom: 24px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 .tile .img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* ---------- Zusatztage löschen ---------- */
+.chip-wrap { position: relative; display: flex; flex: 1 0 auto; min-width: 96px; }
+.chip-wrap .day-chip { flex: 1; min-width: 0; }
+.chip-wrap.has-del .day-chip { padding-right: 30px; }
+.chip-del { position: absolute; top: 5px; right: 5px; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; background: rgba(0,0,0,.07); color: var(--danger); }
+.chip-del::after { content: ''; position: absolute; inset: -9px; }
+.day-chip.active ~ .chip-del { background: rgba(255,255,255,.2); color: #ffd9d2; }
+.chip-del.off { opacity: .35; color: var(--muted); }
+.dd-list { margin: 8px 0; padding: 8px 12px 8px 28px; background: #fff; border-radius: 12px; font-size: .9rem; max-height: 180px; overflow-y: auto; }
+.sheet-actions.two .btn { grid-column: auto; }
+
+/* ---------- Status-Auswahl ---------- */
+.statbox { border: 0; padding: 0; margin: 10px 0; min-width: 0; }
+.statbox legend { padding: 0; font-size: .85rem; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+.opt-seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--beige-300); border-radius: 14px; padding: 3px; }
+.opt { position: relative; display: block; }
+.opt input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.opt span { display: flex; align-items: center; justify-content: center; text-align: center; min-height: 42px; padding: 6px 4px; border-radius: 11px; font-weight: 700; font-size: .9rem; color: var(--green-800); }
+.opt input:checked + span { background: var(--green-800); color: #fff; }
+.opt input:focus-visible + span { outline: 2px solid var(--green-500); outline-offset: 1px; }
+.opt input:disabled + span { opacity: .45; }
+.statbox p { margin: 6px 0 0; }
+
+/* ---------- Ersteller / letzte Bearbeitung ---------- */
+.author { margin-top: 14px; padding: 9px 12px; border-radius: 12px; background: rgba(0,0,0,.04); font-size: .8rem; color: var(--muted); }
+.author b { font-weight: 700; margin-right: 6px; color: var(--ink); }
+.author .na { font-style: italic; }
+
+/* Tags im Detail-Sheet nicht in die Höhe ziehen */
+.sheet-in .tags{align-content:flex-start;align-items:flex-start}
