@@ -130,6 +130,11 @@ const itemCost = (it, persons = ui.persons) => {
   return a.price_flat ? +a.price : +a.price * persons;
 };
 const imgOk = u => u && (/^https?:\/\//i.test(u) || /^data:image\//i.test(u));
+/* ---------- Rollen (serverseitig erzwungen; hier nur Oberfläche und Frühwarnung) ---------- */
+const ROLE = { admin: 'Administrator', editor: 'Bearbeiter', viewer: 'Beobachter' };
+const RO = () => !store.canEdit;
+const canManage = () => store.isAdmin || !store.caps.roles;
+const can = () => { if (store.canEdit) return true; toast('Nur Lesen: Mit diesem Zugang kannst du nichts ändern.', 'err'); return false; };
 const fail = e => toast(e && e.message ? e.message : String(e), 'err');
 
 /* =====================================================================
@@ -159,6 +164,7 @@ function renderHistory() {
 }
 // Befehle nacheinander abarbeiten (schnelles Mehrfachklicken / Strg+Z gedrückt halten bleibt konsistent)
 function stepHistory(dir) {
+  if (RO()) return hist.chain;
   hist.chain = hist.chain.then(async () => {
     const from = dir === 'undo' ? hist.undo : hist.redo, to = dir === 'undo' ? hist.redo : hist.undo;
     const cmd = from.pop(); if (!cmd) return;
@@ -220,10 +226,19 @@ async function boot() {
   }
   store.user = localStorage.getItem('atp-name') || '';
   const urlCode = new URLSearchParams(location.search).get('trip');
-  const code = urlCode || localStorage.getItem('atp-trip');
-  if (code && store.user) {
-    try { await store.joinTrip(code); return enter(); }
-    catch (e) { if (urlCode) return showGate(code, e.message); localStorage.removeItem('atp-trip'); }
+  const saved = localStorage.getItem('atp-trip');
+  const isId = v => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v || '');
+  if (store.user && (urlCode || saved)) {
+    // 1) Einladungslink (falls vorhanden), 2) sonst gespeicherte Reise über die bestehende Mitgliedschaft
+    if (urlCode) {
+      try { await store.joinTrip(urlCode); return enter(true); }
+      catch (e) {
+        if (isId(saved)) { try { await store.openById(saved); return enter(); } catch {} }
+        return showGate(urlCode, e.message);
+      }
+    }
+    try { if (isId(saved)) await store.openById(saved); else await store.joinTrip(saved); return enter(); }
+    catch { localStorage.removeItem('atp-trip'); }
   }
   showGate(urlCode || '');
 }
@@ -274,16 +289,21 @@ function showGate(code = '', err = '') {
   };
 }
 
-function enter() {
-  const code = S().trip.invite_code;
-  localStorage.setItem('atp-trip', code);
-  history.replaceState(null, '', location.pathname + '?trip=' + code);
+function enter(viaLink) {
+  localStorage.setItem('atp-trip', S().trip.id);
+  history.replaceState(null, '', location.pathname);       // kein Einladungscode in der Adresszeile (Weitergabe versehentlich verhindern)
+  store.onRevoked = () => {
+    localStorage.removeItem('atp-trip');
+    $('#app').hidden = true;
+    showGate('', 'Dein Zugang wurde vom Administrator beendet oder geändert. Mit einem gültigen Einladungslink kannst du erneut beitreten.');
+  };
   $('#boot').hidden = true; $('#gate').hidden = true; $('#app').hidden = false;
   const ds = days(), today = new Date().toISOString().slice(0, 10);
   ui.day = ds.includes(today) ? today : ds[0];
   store.on(scheduleRender);
   store.setName(store.user);           // Anzeigename dem angemeldeten Mitreisenden zuordnen (Ersteller/Bearbeiter)
   store.onConflict = () => toast('Gleichzeitige Änderung wurde automatisch zusammengeführt.');
+  if (viaLink && RO()) toast('Du bist als Beobachter dabei: Du kannst den Plan ansehen, aber nichts ändern.');
   bind();
   render();
   loadWeather().then(render);
@@ -320,7 +340,12 @@ function renderHeader() {
   const st = store.status, el = $('#sync');
   el.className = 'sync ' + st;
   $('#sync-text').textContent = st === 'live' ? 'Live synchronisiert' : st === 'local' ? 'Lokaler Testmodus' : 'Offline, verbinde neu …';
+  document.body.classList.toggle('ro', RO());
+  const rb = $('#role-badge'); rb.hidden = !store.role || store.role === 'editor'; rb.textContent = store.role === 'viewer' ? '👁 Nur Lesen' : store.role === 'admin' ? '⭐ Admin' : '';
+  $('#btn-invite').hidden = !canManage();
+  $('#btn-invite').textContent = store.caps.roles ? '🔗 Zugang' : '🔗 Einladen';
   $('#local-banner').hidden = store.mode !== 'local';
+  $('#roles-banner').hidden = !(store.mode === 'supabase' && store.caps.v2 && !store.caps.roles);
   $('#db-banner').hidden = !(store.mode === 'supabase' && !store.caps.v2);
   renderHistory();
 }
@@ -346,12 +371,12 @@ function renderPlan() {
   const trash = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 10v6M14 10v6"/></svg>';
   const chips = days().map((d, i) => {
     const n = S().items.filter(i2 => i2.day_date === d && i2.enabled).length;
-    const extra = i >= ORIGINAL_DAYS && store.caps.v2;
+    const extra = i >= ORIGINAL_DAYS && store.caps.v2 && !RO();
     const del = !extra ? '' : canDeleteDay(d)
       ? `<button type="button" class="chip-del" data-del-day="${d}" aria-label="${dayShort(d)} löschen" title="Zusätzlichen Tag löschen">${trash}</button>`
       : `<button type="button" class="chip-del off" data-del-day="${d}" aria-label="${dayShort(d)} kann noch nicht gelöscht werden" title="Zuerst die späteren Tage löschen">${trash}</button>`;
     return `<span class="chip-wrap ${del ? 'has-del' : ''}"><button type="button" class="day-chip ${d === date ? 'active' : ''}" data-day="${d}">${dayShort(d)}<small>${n} geplant</small></button>${del}</span>`;
-  }).join('') + (S().trip.num_days < 30 ? '<button type="button" class="day-chip add" data-act="add-day" aria-label="Tag hinzufügen">＋</button>' : '');
+  }).join('') + (S().trip.num_days < 30 && !RO() ? '<button type="button" class="day-chip add" data-act="add-day" aria-label="Tag hinzufügen">＋</button>' : '');
 
   let wxHtml = '';
   if (w) {
@@ -362,7 +387,7 @@ function renderPlan() {
       <span class="small muted">Niederschlag ${w.pop ?? '–'} % · Böen ${Math.round(w.gust ?? 0)} km/h · Schwangau</span></div></div>`;
     if (bad) {
       wxHtml += `<div class="wx-alt"><b>Schlechtes Wetter erwartet.</b>${dep.length ? ` Wetterabhängig geplant: ${esc(dep.join(', '))}.` : ''}
-        ${indoor.length ? `<div>Indoor-Ideen zum Einplanen:</div><div class="row">${indoor.map(a => `<button type="button" class="btn sm secondary" data-quick="${a.id}">${catOf(a.category).icon} ${esc(a.name)}</button>`).join('')}</div>` : ''}</div>`;
+        ${indoor.length && !RO() ? `<div>Indoor-Ideen zum Einplanen:</div><div class="row">${indoor.map(a => `<button type="button" class="btn sm secondary" data-quick="${a.id}">${catOf(a.category).icon} ${esc(a.name)}</button>`).join('')}</div>` : ''}</div>`;
     }
   } else {
     wxHtml = '<div class="wx"><span class="ico">🌡️</span><span class="small muted">Keine Vorhersage verfügbar (Open-Meteo liefert bis zu 16 Tage im Voraus).</span></div>';
@@ -377,19 +402,19 @@ function renderPlan() {
     </div>
     ${wxHtml}
     <div class="day-tools">
-      <span class="small">Tippe auf einen Block zum Bearbeiten oder Verschieben. Griff ⠿ ziehen = verschieben (auch auf einen anderen Tag oben).</span>
+      <span class="small">${RO() ? 'Nur Lesen: Tippe auf einen Block, um die Details zu sehen.' : 'Tippe auf einen Block zum Bearbeiten oder Verschieben. Griff ⠿ ziehen = verschieben (auch auf einen anderen Tag oben).'}</span>
     </div>
     ${timelineHTML(date, items, win, bad)}
     <div class="card"><h2>Tagesfenster</h2>
       <div class="grid2">
-        <label class="f">Tagesstart<input type="time" id="win-s" step="900" value="${fmtTime(win.s)}"></label>
-        <label class="f">Tagesende<input type="time" id="win-e" step="900" value="${fmtTime(win.e)}"></label>
+        <label class="f">Tagesstart<input type="time" id="win-s" step="900" value="${fmtTime(win.s)}" ${RO() ? 'disabled' : ''}></label>
+        <label class="f">Tagesende<input type="time" id="win-e" step="900" value="${fmtTime(win.e)}" ${RO() ? 'disabled' : ''}></label>
       </div></div>
     <div class="card day-note"><h2>Notizen für ${dayLong(date)}</h2>
-      <textarea id="day-note" placeholder="Reservierungen, Buchungsnummern, Ideen …">${esc(m ? m.note : '')}</textarea>
+      <textarea id="day-note" placeholder="${RO() ? '' : 'Reservierungen, Buchungsnummern, Ideen …'}" ${RO() ? 'readonly' : ''}>${esc(m ? m.note : '')}</textarea>
       <div class="small muted">${m && m.updated_by ? `Zuletzt von ${esc(m.updated_by)} ${ago(m.updated_at)}` : 'Wird automatisch gespeichert und mit allen geteilt.'}</div>
     </div>
-    <button type="button" class="fab" id="fab" aria-label="Aktivität hinzufügen">＋</button>`;
+    ${RO() ? '' : '<button type="button" class="fab" id="fab" aria-label="Aktivität hinzufügen">＋</button>'}`;
   fitBlocks();
 }
 // Blöcke nach ihrer tatsächlichen Breite anpassen, damit Texte und Griff sich nie überlagern
@@ -408,7 +433,7 @@ function timelineHTML(date, items, win, bad) {
     h += `<div class="hline" style="top:${(m - win.s) * PPM}px"><span>${fmtTime(m)}</span></div>`;
   h += `<div class="tl-lanes" data-date="${date}" data-s="${win.s}">`;
   for (const [a, b] of freeGaps(items, win)) {
-    h += `<div class="free" style="top:${(a - win.s) * PPM + 2}px;height:${(b - a) * PPM - 4}px">＋ Frei · ${fmtDur(b - a)}</div>`;
+    h += `<div class="free" style="top:${(a - win.s) * PPM + 2}px;height:${(b - a) * PPM - 4}px">${RO() ? '' : '＋ '}Frei · ${fmtDur(b - a)}</div>`;
   }
   for (const it of items) {
     const act = actOf(it), cat = catOf(act.category), l = lay.get(it.id), stt = statusOf(it);
@@ -429,7 +454,7 @@ function timelineHTML(date, items, win, bad) {
       <div class="b-title">${ico}${cat.icon} ${esc(act.name)}</div>
       <div class="b-time">${fmtTime(it.start_min)}–${fmtTime(endOf(it))}${dens === 'short' ? '' : `<span class="dur"> · ${fmtDur(it.duration_min)}</span>`}</div>
       <div class="b-tags">${tags.join('')}</div>
-      <button type="button" class="grip" aria-label="Verschieben">⠿</button></div>`;
+      ${RO() ? '' : '<button type="button" class="grip" aria-label="Verschieben">⠿</button>'}</div>`;
   }
   const now = new Date();
   if (now.toISOString().slice(0, 10) === date) {
@@ -451,7 +476,7 @@ function renderLib() {
         ${CATS.filter(c => counts(c.id)).map(c => chip(c.id, `${c.icon} ${esc(c.label)}`)).join('')}</div>
     </div>
     <div id="lib-list"></div>
-    <button type="button" class="fab" id="fab" aria-label="Neue Aktivität">＋</button>`;
+    ${RO() ? '' : '<button type="button" class="fab" id="fab" aria-label="Neue Aktivität">＋</button>'}`;
   renderLibList();
 }
 
@@ -467,7 +492,7 @@ function renderLibList() {
     return true;
   });
   const el = $('#lib-list');
-  if (!list.length) { el.innerHTML = '<div class="card muted">Keine Aktivitäten gefunden. Mit ＋ kannst du eine eigene hinzufügen.</div>'; return; }
+  if (!list.length) { el.innerHTML = `<div class="card muted">Keine Aktivitäten gefunden.${RO() ? '' : ' Mit ＋ kannst du eine eigene hinzufügen.'}</div>`; return; }
   const groups = ui.cat === 'all' || ui.cat.startsWith('f:') ? CATS : CATS.filter(c => c.id === ui.cat);
   el.innerHTML = groups.map(c => {
     const as = list.filter(a => a.category === c.id).sort((a, b) => a.name.localeCompare(b.name, 'de'));
@@ -491,7 +516,7 @@ function tileHTML(a) {
       <div class="tags">${tags.join('')}</div>
       <div class="meta"><span>⏱ ${fmtDur(a.duration_min)}</span>${priceLabel(a) ? `<span>💶 ${priceLabel(a)}</span>` : ''}${d != null ? `<span>📍 ${d.toFixed(1).replace('.', ',')} km</span>` : ''}</div>
       ${where ? `<div class="planned">✓ eingeplant: ${esc(where)}</div>` : ''}
-      <div class="row"><button type="button" class="btn sm" data-plan-act>Einplanen</button><button type="button" class="btn sm secondary" data-open-act>Details</button></div>
+      <div class="row">${RO() ? '' : '<button type="button" class="btn sm" data-plan-act>Einplanen</button>'}<button type="button" class="btn sm secondary" data-open-act>Details</button></div>
     </div></article>`;
 }
 
@@ -522,7 +547,7 @@ function renderCost() {
 
 /* ---------- Info ---------- */
 function renderInfo() {
-  const t = S().trip, h = INFO.hotel, a = INFO.anreise, link = inviteLink();
+  const t = S().trip, h = INFO.hotel, a = INFO.anreise;
   $('#pane-info').innerHTML = `
     <div class="card"><h2>🏨 Unterkunft</h2><b>${esc(h.name)}</b><br>${esc(h.address)}
       <dl class="kv" style="margin-top:10px">${h.rows.map(r => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join('')}</dl>
@@ -534,16 +559,19 @@ function renderInfo() {
       <div class="row"><a class="btn sm secondary" target="_blank" rel="noopener" href="${esc(a.meetLink)}">Treffpunkt in Google Maps</a>
       <a class="btn sm secondary" target="_blank" rel="noopener" href="${navUrl(a.meetAddress)}">Route dorthin</a></div></div>
     <div class="card"><h2>🏠 Rückreise 23.12.</h2><ul class="steps">${INFO.rueck.steps.map(s => `<li><span>${esc(s)}</span></li>`).join('')}</ul></div>
-    <div class="card"><h2>🔗 Mitreisende einladen</h2>
-      <p class="small muted">Wer den Link öffnet und seinen Namen eingibt, sieht und bearbeitet denselben Plan.</p>
-      <input class="input" readonly value="${esc(link)}" onfocus="this.select()">
-      <div class="row" style="margin-top:8px"><button class="btn sm" type="button" data-act="invite">Link teilen / kopieren</button></div>
-      ${store.mode === 'local' ? '<p class="banner warn small">Im lokalen Testmodus funktioniert der Link nur in diesem Browser.</p>' : ''}</div>
+    ${accessCard()}
     <div class="card"><h2>🕘 Letzte Änderungen</h2>
       ${S().log.length ? `<ul class="log">${S().log.slice(0, 30).map(l => `<li><b>${esc(l.by_name || '?')}</b> ${esc(l.text)} <span class="muted small">· ${ago(l.at)}</span></li>`).join('')}</ul>` : '<p class="muted">Noch keine Änderungen.</p>'}</div>
     <div class="card"><h2>⚙️ Reise</h2><dl class="kv"><dt>Name</dt><dd>${esc(t.name)}</dd><dt>Tage</dt><dd>${t.num_days} ab ${dayShort(t.start_date)}</dd><dt>Datenbank</dt><dd>${store.mode === 'supabase' ? 'Supabase (Realtime)' : 'Lokal (Testmodus)'}</dd></dl></div>`;
 }
-const inviteLink = () => location.origin + location.pathname + '?trip=' + S().trip.invite_code;
+function accessCard() {
+  if (canManage()) return `<div class="card"><h2>🔗 Zugang & Einladungen</h2>
+      <p class="small muted">Du bist ${store.caps.roles ? 'Administrator' : 'Teilnehmer'}. ${store.caps.roles ? 'Hier verwaltest du den Bearbeiter-Link, den Beobachter-Link und die Teilnehmer.' : 'Einladungslink teilen:'}</p>
+      <div class="row" style="margin-top:8px"><button class="btn sm" type="button" data-act="invite">${store.caps.roles ? 'Zugang verwalten' : 'Link teilen / kopieren'}</button></div></div>`;
+  return `<div class="card"><h2>🔑 Dein Zugang</h2>
+      <p><b>${ROLE[store.role] || '–'}</b></p>
+      <p class="small muted">${store.role === 'viewer' ? 'Du kannst den ganzen Plan ansehen, aber nichts ändern.' : 'Du kannst den Plan bearbeiten. Einladungslinks verwaltet nur der Administrator.'}</p></div>`;
+}
 
 /* ---------- Karte ---------- */
 let geoProgressTimer = null;
@@ -574,7 +602,7 @@ async function updateMap() {
     return `<div class="place"><div class="grow"><b>${p.time != null ? fmtTime(p.time) + ' · ' : ''}${esc(p.act.name)}</b>
       <span class="small muted">${esc(p.act.address)}${d != null ? ' · ' + d.toFixed(1).replace('.', ',') + ' km vom Hotel (Luftlinie)' : ''}</span></div>
       <div class="row" style="flex:none"><a class="btn sm secondary" target="_blank" rel="noopener" href="${navUrl(p.act.address)}">Navigation</a>
-      <button type="button" class="btn sm danger" data-del-place="${esc(p.act.id)}" aria-label="${esc(p.act.name)} löschen">🗑 Löschen</button></div></div>`;
+      ${RO() ? '' : `<button type="button" class="btn sm danger" data-del-place="${esc(p.act.id)}" aria-label="${esc(p.act.name)} löschen">🗑 Löschen</button>`}</div></div>`;
   }).join('') : '<p class="muted">Keine Orte mit Adresse für diese Auswahl.</p>');
   try {
     const n = await drawMap($('#map'), pts, INFO.hotel);
@@ -622,9 +650,27 @@ function tagsFor(a) {
 const dayOptions = sel => days().map(d => `<option value="${d}" ${d === sel ? 'selected' : ''}>${dayLong(d)}</option>`).join('');
 
 /* ---------- Eingeplante Aktivität (bearbeiten) ---------- */
+// Nur-Lesen-Ansicht (Beobachter): alle Details, keine Eingabefelder, keine Buttons zum Ändern
+function openItemView(it) {
+  const a = actOf(it), cat = catOf(a.category), st = statusOf(it), act = a.id ? S().activities.find(x => x.id === a.id) : null;
+  sheet(`${head(cat.icon, a.name, `${dayLong(it.day_date)} · ${fmtTime(it.start_min)}–${fmtTime(endOf(it))}`)}
+    <p class="banner info small">👁 Nur Lesen – mit deinem Zugang kannst du den Plan ansehen, aber nicht ändern.</p>
+    ${tagsFor(a)}
+    ${a.description ? `<p>${esc(a.description)}</p>` : ''}
+    ${infoRows(a)}${linkBtns(a)}
+    <dl class="kv">
+      <dt>Tag</dt><dd>${dayLong(it.day_date)}</dd>
+      <dt>Zeit</dt><dd>${fmtTime(it.start_min)}–${fmtTime(endOf(it))} (${fmtDur(it.duration_min)})</dd>
+      <dt>Status</dt><dd>${STATUS[st].icon} ${STATUS[st].label}<br><span class="small muted">${STATUS[st].help}</span></dd>
+      ${it.note ? `<dt>Notiz</dt><dd>${esc(it.note)}</dd>` : ''}
+    </dl>
+    <div class="sheet-actions"><button type="button" class="btn ghost" data-close>Schließen</button></div>
+    ${authorBox(it, it, act)}`);
+}
 function openItem(id) {
   const it = store.find('plan_items', id);
   if (!it) return;
+  if (RO()) return openItemView(it);
   const a = actOf(it), cat = catOf(a.category), real = !!a.id;
   const uses = real ? S().items.filter(i => i.activity_id === a.id).length : 0;
   const sub = r => `${dayLong(r.day_date)} · ${fmtTime(r.start_min)}–${fmtTime(endOf(r))}`;
@@ -742,6 +788,7 @@ function openItem(id) {
 }
 
 async function moveItem(it, date, min) {
+  if (!can()) return;
   if (!it) return;
   const a = actOf(it);
   const start = clamp(min, 0, 1439);
@@ -768,6 +815,7 @@ function revealNew(id) {
 }
 
 async function planActivity(act, date, start, dur, opts = {}) {
+  if (!can()) return null;
   const duration = clamp(dur || act.duration_min, 5, 1440);
   const s = clamp(start, 0, 1440 - Math.min(duration, 1435));
   try {
@@ -789,6 +837,7 @@ async function planActivity(act, date, start, dur, opts = {}) {
 
 /* ---------- Auswahl: Aktivität einplanen (Tippen in freie Zeit / FAB) ---------- */
 function openPicker(date, start) {
+  if (!can()) return;
   sheet(`${head('🗓️', 'Aktivität einplanen', `${dayLong(date)} · ${fmtTime(start)} Uhr`)}
     <button type="button" class="btn secondary wide" id="pk-new" style="margin-bottom:10px">＋ Neue Aktivität erstellen</button>
     <div class="search"><input class="input" id="pk-q" type="search" placeholder="Suchen …"></div>
@@ -813,6 +862,7 @@ function openPicker(date, start) {
 
 /* ---------- Einplanen aus der Bibliothek ---------- */
 function openPlanSheet(actId) {
+  if (!can()) return;
   const a = S().activities.find(x => x.id === actId); if (!a) return;
   const def = ui.day || days()[0];
   sheet(`${head(catOf(a.category).icon, a.name, 'Einplanen')}
@@ -831,6 +881,7 @@ function openPlanSheet(actId) {
 
 /* Aktivität/Ort löschen (mit Rückfrage, rückgängig machbar) – von Bibliothek und Karte genutzt */
 function deleteActivity(a, done) {
+  if (!can()) return;
   const where = S().items.filter(i => i.activity_id === a.id);
   const n = where.length;
   if (!confirm(`„${a.name}“ löschen?${n ? ` Sie ist ${n}× eingeplant, diese Einträge werden ebenfalls entfernt.` : ''}\nDas lässt sich mit „Rückgängig“ zurücknehmen.`)) return;
@@ -855,11 +906,12 @@ function openAct(id) {
     ${a.description ? `<p>${esc(a.description)}</p>` : ''}
     ${infoRows(a)}${linkBtns(a)}
     ${where.length ? `<p class="small"><b>Eingeplant:</b> ${where.map(i => `${dayShort(i.day_date)} ${fmtTime(i.start_min)}${statusOf(i) === 'planned' ? '' : ` (${STATUS[statusOf(i)].label.toLowerCase()})`}`).join(', ')}</p>` : ''}
-    <div class="row"><button type="button" class="btn grow" id="a-plan">Einplanen</button>
+    ${RO() ? '<div class="sheet-actions"><button type="button" class="btn ghost" data-close>Schließen</button></div>' : `<div class="row"><button type="button" class="btn grow" id="a-plan">Einplanen</button>
       <button type="button" class="btn secondary" id="a-edit">Bearbeiten</button>
-      <button type="button" class="btn danger" id="a-del">Löschen</button></div>
+      <button type="button" class="btn danger" id="a-del">Löschen</button></div>`}
     ${authorBox(a, a)}`,
   d => {
+    if (RO()) return;
     d.querySelector('#a-plan').onclick = () => openPlanSheet(a.id);
     d.querySelector('#a-edit').onclick = () => openActForm(a);
     d.querySelector('#a-del').onclick = () => deleteActivity(a, () => d.close());
@@ -868,6 +920,7 @@ function openAct(id) {
 
 /* ---------- Formular: Aktivität erstellen / bearbeiten ---------- */
 function openActForm(act, preset = {}) {
+  if (!can()) return;
   const a = act || { name: '', description: '', category: 'sonstiges', duration_min: 60, price: null, price_flat: false, address: '', hours: '', link: '', notes: '', effort: 'leicht', weather_dep: false, indoor: false, optional: false, image_url: '' };
   let imageData = null;
   sheet(`${head('✏️', act ? 'Aktivität bearbeiten' : 'Neue Aktivität')}
@@ -961,22 +1014,93 @@ function openActForm(act, preset = {}) {
   });
 }
 
-/* ---------- Einladen / Name ---------- */
-function openInvite() {
-  const link = inviteLink();
-  sheet(`${head('🔗', 'Mitreisende einladen', 'Link öffnen, Namen eingeben, fertig')}
-    <input class="input" readonly id="inv" value="${esc(link)}">
-    <p class="small muted">Einladungscode: <b>${esc(S().trip.invite_code)}</b></p>
-    ${store.mode === 'local' ? '<p class="banner warn small">Im lokalen Testmodus funktioniert der Link nur in diesem Browser. Für die Gruppe Supabase einrichten (README).</p>' : ''}
-    <div class="row"><button type="button" class="btn grow" id="inv-copy">Link kopieren</button>
-    ${navigator.share ? '<button type="button" class="btn secondary" id="inv-share">Teilen …</button>' : ''}</div>`,
-  d => {
-    d.querySelector('#inv-copy').onclick = async () => {
-      try { await navigator.clipboard.writeText(link); toast('Link kopiert'); }
-      catch { const i = d.querySelector('#inv'); i.select(); document.execCommand('copy'); toast('Link kopiert'); }
+/* ---------- Zugang verwalten (nur Administrator): Einladungslinks + Teilnehmer ---------- */
+const inviteUrl = code => location.origin + location.pathname + '?trip=' + code;
+const copyText = async (text, input) => {
+  try { await navigator.clipboard.writeText(text); }
+  catch { if (input) { input.select(); document.execCommand('copy'); } }
+  toast('Link kopiert');
+};
+const LINKS = {
+  editor: { icon: '✏️', title: 'Bearbeiter-Link', text: 'Darf den Plan bearbeiten: Aktivitäten hinzufügen, ändern, verschieben, löschen, Status und Tage ändern. Nur an Personen geben, denen du vertraust.' },
+  viewer: { icon: '👁', title: 'Beobachter-Link', text: 'Darf den ganzen Plan ansehen, aber nichts ändern.' }
+};
+
+function openAccess() {
+  if (!canManage()) return;
+  if (!store.caps.roles) {             // Datenbank-Update v3 fehlt: bisheriges Verhalten (ein Link für alle)
+    const link = inviteUrl(S().trip.invite_code);
+    return sheet(`${head('🔗', 'Mitreisende einladen')}
+      <p class="banner warn small">Das Datenbank-Update v3 (Rollen) fehlt. Bis dahin gibt es nur den bisherigen Link, mit dem alle bearbeiten können. Siehe README.</p>
+      <input class="input" readonly id="inv" value="${esc(link)}">
+      <div class="row" style="margin-top:8px"><button type="button" class="btn grow" id="inv-copy">Link kopieren</button></div>`,
+    d => { d.querySelector('#inv-copy').onclick = () => copyText(link, d.querySelector('#inv')); });
+  }
+  let pend = null;                      // { role, kind: 'off' | 'new' } – Rückfrage läuft
+  sheet(`${head('🔗', 'Zugang & Einladungen', 'Nur du als Administrator siehst diesen Bereich')}<div id="acc-body"><p class="muted">Lade …</p></div>`, d => {
+    const body = d.querySelector('#acc-body');
+    const draw = async () => {
+      let inv, mem;
+      try { [inv, mem] = await Promise.all([store.getInvites(), store.listMembers()]); }
+      catch (e) { body.innerHTML = `<p class="banner warn">${esc(e.message)}</p>`; return; }
+      const cnt = r => mem.filter(m => m.role === r).length;
+      const sec = role => {
+        const L = LINKS[role], i = inv.find(x => x.role === role), on = !!(i && i.active);
+        const state = !i ? ['Nicht erstellt', 'off'] : on ? ['Aktiv', 'on'] : ['Deaktiviert', 'off'];
+        const p = pend && pend.role === role ? pend : null;
+        return `<section class="acc" data-role="${role}">
+          <h3>${L.icon} ${L.title} <span class="pill ${state[1]}">${state[0]}</span></h3>
+          <p class="small muted">${L.text}</p>
+          ${on ? `<input class="input" readonly value="${esc(inviteUrl(i.code))}" aria-label="${L.title}">
+            <div class="row"><button type="button" class="btn sm grow" data-copy>Kopieren</button>
+            ${navigator.share ? '<button type="button" class="btn sm secondary" data-share>Teilen …</button>' : ''}</div>`
+            : '<p class="small muted">Mit diesem Zugang kann derzeit niemand beitreten.</p>'}
+          <div class="row" style="margin-top:8px">
+            ${on ? '<button type="button" class="btn sm secondary" data-off>Deaktivieren</button>' : `<button type="button" class="btn sm" data-on>${i ? 'Wieder aktivieren' : 'Link erstellen'}</button>`}
+            <button type="button" class="btn sm secondary" data-new>Neu generieren</button>
+          </div>
+          ${p ? `<div class="confirm">
+            <p><b>${p.kind === 'off' ? 'Link deaktivieren?' : 'Neuen Link erzeugen?'}</b> ${p.kind === 'off' ? 'Niemand kann danach mit diesem Link beitreten.' : 'Der bisherige Link funktioniert danach nicht mehr.'}</p>
+            ${cnt(role) ? `<label class="chk"><input type="checkbox" id="c-rm"> Auch die ${cnt(role)} bereits beigetretenen ${role === 'editor' ? 'Bearbeiter' : 'Beobachter'} sperren</label>
+              <p class="small muted">Ohne Haken behalten sie ihren Zugang, nur neue Personen können den alten Link nicht mehr nutzen.</p>` : ''}
+            <div class="row"><button type="button" class="btn sm danger" data-ok>Bestätigen</button><button type="button" class="btn sm ghost" data-cancel>Abbrechen</button></div></div>` : ''}
+        </section>`;
+      };
+      body.innerHTML = `
+        <p class="small muted">Die Rechte werden in der Datenbank geprüft: Beobachter können auch mit technischen Tricks nichts ändern. Wer den Bearbeiter-Link hat, kann den Plan bearbeiten, behandle ihn vertraulich.</p>
+        ${sec('editor')}${sec('viewer')}
+        <section class="acc"><h3>👥 Teilnehmer <span class="pill on">${mem.length}</span></h3>
+          <ul class="members">${mem.map(m => `<li data-uid="${esc(m.user_id)}">
+            <span class="grow"><b>${esc(m.display_name || 'Ohne Namen')}</b>${m.is_me ? ' (du)' : ''}<br><span class="small muted">beigetreten ${stamp(m.joined_at)}</span></span>
+            ${m.role === 'admin' ? '<span class="pill on">Administrator</span>' :
+              `<select data-role-sel aria-label="Rolle von ${esc(m.display_name || 'Teilnehmer')}"><option value="editor" ${m.role === 'editor' ? 'selected' : ''}>Bearbeiter</option><option value="viewer" ${m.role === 'viewer' ? 'selected' : ''}>Beobachter</option></select>
+               <button type="button" class="btn sm danger" data-kick>Entfernen</button>`}</li>`).join('')}</ul></section>
+        ${store.mode === 'local' ? '<p class="banner warn small">Lokaler Testmodus: Jeder Browser-Tab zählt als eigene Person; die Links funktionieren nur in diesem Browser.</p>' : ''}`;
+      const act = async fn => { try { await fn(); } catch (e) { fail(e); } pend = null; draw(); };
+      body.querySelectorAll('.acc[data-role]').forEach(el => {
+        const role = el.dataset.role, i = inv.find(x => x.role === role);
+        const q = s => el.querySelector(s);
+        if (q('[data-copy]')) q('[data-copy]').onclick = () => copyText(inviteUrl(i.code), q('input'));
+        if (q('[data-share]')) q('[data-share]').onclick = () => navigator.share({ title: S().trip.name, text: 'Allgäu-Reiseplan (' + (role === 'viewer' ? 'nur ansehen' : 'mitplanen') + '):', url: inviteUrl(i.code) }).catch(() => {});
+        if (q('[data-on]')) q('[data-on]').onclick = () => act(async () => { await store.setInviteActive(role, true, false); toast('Link aktiviert'); });
+        if (q('[data-off]')) q('[data-off]').onclick = () => { pend = { role, kind: 'off' }; draw(); };
+        q('[data-new]').onclick = () => { pend = { role, kind: 'new' }; draw(); };
+        if (q('[data-cancel]')) q('[data-cancel]').onclick = () => { pend = null; draw(); };
+        if (q('[data-ok]')) q('[data-ok]').onclick = () => {
+          const rm = !!(q('#c-rm') && q('#c-rm').checked), kind = pend.kind;
+          act(async () => {
+            if (kind === 'off') await store.setInviteActive(role, false, rm); else await store.rotateInvite(role, rm);
+            toast(kind === 'off' ? 'Link deaktiviert' : 'Neuer Link erzeugt');
+          });
+        };
+      });
+      body.querySelectorAll('.members li').forEach(li => {
+        const sel = li.querySelector('[data-role-sel]'), kick = li.querySelector('[data-kick]');
+        if (sel) sel.onchange = () => act(async () => { await store.setMemberRole(li.dataset.uid, sel.value); toast('Rolle geändert'); });
+        if (kick) kick.onclick = () => { if (confirm('Diesen Teilnehmer entfernen? Er verliert sofort den Zugriff.')) act(async () => { await store.removeMember(li.dataset.uid); toast('Entfernt'); }); };
+      });
     };
-    const sh = d.querySelector('#inv-share');
-    if (sh) sh.onclick = () => navigator.share({ title: S().trip.name, text: 'Komm in unseren Allgäu-Reiseplan:', url: link }).catch(() => {});
+    draw();
   });
 }
 function openName() {
@@ -995,6 +1119,7 @@ function openName() {
    Meta (Tagesnotiz, Tagesfenster) / Tage
    ===================================================================== */
 async function setMeta(date, patch) {
+  if (!can()) return;
   try {
     const m = metaOf(date);
     if (m) await store.update('day_meta', m.id, patch);
@@ -1008,6 +1133,7 @@ async function setMeta(date, patch) {
   } catch (e) { fail(e); }
 }
 async function addDay() {
+  if (!can()) return;
   const t = S().trip, date = addDays(t.start_date, t.num_days), prevLast = days()[t.num_days - 1];
   try {
     await store.update('trips', t.id, { num_days: t.num_days + 1 });
@@ -1030,6 +1156,7 @@ async function addDay() {
 
 /* ---------- Zusätzlichen Tag löschen (mit Sicherheitsabfrage) ---------- */
 async function openDayDelete(date) {
+  if (!can()) return;
   if (!canDeleteDay(date)) return toast(dayProtectedWhy(date), 'err');
   try { await store.resync(); } catch {}
   if (!canDeleteDay(date)) return render();
@@ -1100,7 +1227,7 @@ function bind() {
     if (!undo && !redo) return;
     const a = document.activeElement;       // in Textfeldern gilt das normale Rückgängig des Browsers
     if (a && (a.isContentEditable || a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|range|file)$/.test(a.type)))) return;
-    if (dlg.open || dragging) return;
+    if (dlg.open || dragging || RO()) return;
     e.preventDefault();
     stepHistory(undo ? 'undo' : 'redo');
   });
@@ -1108,7 +1235,7 @@ function bind() {
   $('#btn-undo').onclick = () => stepHistory('undo');
   $('#btn-redo').onclick = () => stepHistory('redo');
   renderHistory();
-  $('#btn-invite').onclick = openInvite;
+  $('#btn-invite').onclick = () => canManage() && openAccess();
   $('#btn-user').onclick = openName;
 }
 
@@ -1116,27 +1243,29 @@ function onClick(e) {
   const t = e.target; let el;
   if (dlg.open && dlg.contains(t)) return;
   if ((el = t.closest('[data-tab]'))) return setTab(el.dataset.tab);
-  if ((el = t.closest('[data-del-day]'))) return openDayDelete(el.dataset.delDay);
+  if ((el = t.closest('[data-del-day]'))) return RO() ? null : openDayDelete(el.dataset.delDay);
   if ((el = t.closest('[data-day]'))) { ui.day = el.dataset.day; return render(); }   // bewusst ohne Scrollen
-  if (t.closest('[data-act="add-day"]')) return addDay();
-  if (t.closest('[data-act="invite"]')) return openInvite();
+  if (t.closest('[data-act="add-day"]')) return RO() ? null : addDay();
+  if (t.closest('[data-act="invite"]')) return canManage() ? openAccess() : null;
   if ((el = t.closest('[data-persons]'))) { ui.persons = +el.dataset.persons; localStorage.setItem('atp-persons', ui.persons); return render(); }
-  if ((el = t.closest('[data-del-place]'))) { const a = S().activities.find(x => x.id === el.dataset.delPlace); if (a) deleteActivity(a); return; }
+  if ((el = t.closest('[data-del-place]'))) { if (RO()) return; const a = S().activities.find(x => x.id === el.dataset.delPlace); if (a) deleteActivity(a); return; }
   if ((el = t.closest('[data-mapday]'))) { ui.mapDay = el.dataset.mapday; return updateMap(); }
   if ((el = t.closest('[data-cat]'))) { ui.cat = el.dataset.cat; return renderLib(); }
-  if ((el = t.closest('[data-quick]'))) { const a = S().activities.find(x => x.id === el.dataset.quick); return a && planActivity(a, ui.day, findFreeStart(ui.day, a.duration_min)); }
+  if ((el = t.closest('[data-quick]'))) { if (RO()) return; const a = S().activities.find(x => x.id === el.dataset.quick); return a && planActivity(a, ui.day, findFreeStart(ui.day, a.duration_min)); }
   if (t.closest('#fab')) {
+    if (RO()) return;
     if (ui.tab === 'plan' && !matchMedia('(min-width:1000px)').matches) return openPicker(ui.day, findFreeStart(ui.day, 60));
     return openActForm(null);
   }
   if (t.closest('.grip')) return;
   if ((el = t.closest('#pane-plan .block'))) return openItem(el.dataset.id);
   if ((el = t.closest('#pane-plan .tl-lanes'))) {
+    if (RO()) return;
     const r = el.getBoundingClientRect();
     const m = clamp(snap(+el.dataset.s + (e.clientY - r.top) / PPM, 15), 0, 1380);
     return openPicker(el.dataset.date, m);
   }
-  if ((el = t.closest('[data-plan-act]'))) return openPlanSheet(el.closest('[data-id]').dataset.id);
+  if ((el = t.closest('[data-plan-act]'))) return RO() ? null : openPlanSheet(el.closest('[data-id]').dataset.id);
   if ((el = t.closest('[data-open-act]'))) return openAct(el.closest('[data-id]').dataset.id);
 }
 
@@ -1161,7 +1290,7 @@ function onChange(e) {
    ===================================================================== */
 function initDrag() {
   document.addEventListener('pointerdown', e => {
-    if (e.button > 0 || (dlg.open && dlg.contains(e.target))) return;
+    if (RO() || e.button > 0 || (dlg.open && dlg.contains(e.target))) return;
     const block = e.target.closest('#pane-plan .block');
     const tile = e.target.closest('#pane-lib .tile');
     if (block && e.target.closest('.grip')) return startDrag(e, { kind: 'item', id: block.dataset.id, el: block }, true);

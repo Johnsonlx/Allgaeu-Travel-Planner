@@ -52,10 +52,10 @@ Wichtig ist HTTPS (bei beiden automatisch). Ohne HTTPS funktionieren Service Wor
 
 ### 4. Gemeinsam nutzen
 1. Die veröffentlichte Adresse öffnen, Namen eingeben, **"Allgäu-Reise starten"** tippen. Die Reise wird mit Hotel, Anreise, Aktivitäten und einem entspannten Vorschlag vorbefüllt.
-2. Oben **"Einladen"** tippen und den Link an die drei Mitreisenden schicken. Wer den Link öffnet und seinen Namen eingibt, sieht und bearbeitet denselben Plan. Änderungen erscheinen sofort bei allen.
+2. Oben **"Zugang"** tippen (nur für den Administrator sichtbar) und je nach Wunsch den **Bearbeiter-Link** (darf mitplanen) oder den **Beobachter-Link** (nur ansehen) verschicken. Wer den Link öffnet und seinen Namen eingibt, sieht denselben Plan. Änderungen erscheinen sofort bei allen.
 3. Optional auf dem Handy "Zum Home-Bildschirm hinzufügen" (iOS: Teilen-Menü, Android: Browser-Menü).
 
-Wer den Browser-Speicher löscht oder ein neues Gerät nutzt, öffnet einfach den Einladungslink erneut.
+Wer den Browser-Speicher löscht oder ein neues Gerät nutzt, öffnet einfach den Einladungslink erneut. **Achtung Administrator:** Die Administratorrolle hängt an der anonymen Anmeldung dieses Browsers. Auf einem anderen Gerät oder nach dem Löschen der Website-Daten bist du nur Bearbeiter. Siehe „Administrator wiederherstellen“ unten.
 
 ## Lokal ausprobieren (ohne Supabase)
 
@@ -83,7 +83,7 @@ Mit leerer `config.js` läuft die App im **lokalen Testmodus**: alle Funktionen 
 
 **Kosten:** Summe pro Tag und gesamt für 2 oder 4 Personen. Zeigt zusätzlich, was pausierte/optionale Aktivitäten kosten würden.
 
-**Info:** Hotel, Anreise (Treffpunkt Park and Meet Lehr), Rückreise, Einladungslink, Änderungsverlauf.
+**Info:** Hotel, Anreise (Treffpunkt Park and Meet Lehr), Rückreise, Zugang, Änderungsverlauf.
 
 **Wetter:** Prognose für Schwangau (Open-Meteo, bis 16 Tage voraus). Bei schlechtem Wetter zeigt der Tag eine Warnung für wetterabhängige Aktivitäten und Indoor-Vorschläge.
 
@@ -91,11 +91,30 @@ Mit leerer `config.js` läuft die App im **lokalen Testmodus**: alle Funktionen 
 
 - **Realtime:** Jedes Gerät abonniert die Tabellen über Supabase Realtime. Beim Wiederöffnen der App (z. B. nach Handy-Sperre) wird neu abgeglichen.
 - **Konflikte:** Jede Zeile hat eine `version`. Ein Update gilt nur, wenn die Version noch stimmt. Haben zwei Personen gleichzeitig etwas geändert, lädt die App neu und wendet nur die geänderten Felder erneut an. Verschiedene Felder gehen so nicht verloren, bei demselben Feld gewinnt die letzte Änderung (mit Hinweis). Wurde ein Eintrag zwischenzeitlich gelöscht, kommt eine Fehlermeldung statt Datenverlust.
-- **Rechte:** Zugriff auf eine Reise haben nur Mitglieder (`trip_members`). Mitglied wird man nur über `create_trip` bzw. `join_trip` mit dem 12-stelligen Einladungscode. Die Tabellen sind per RLS geschützt, der anon-Key allein reicht nicht. **Wer den Einladungslink hat, kann mitplanen**, gib ihn also nur an Mitreisende weiter.
+- **Rechte:** Zugriff auf eine Reise haben nur Mitglieder (`trip_members`) mit einer Rolle (Administrator, Bearbeiter, Beobachter). Lesen dürfen alle Mitglieder, Schreiben nur Administrator und Bearbeiter. Das erzwingt die Datenbank (Row Level Security), nicht nur die Oberfläche. Mitglied wird man nur über `create_trip` bzw. `join_trip` mit einem Einladungslink. **Wer den Bearbeiter-Link hat, kann mitplanen**, gib ihn also nur an Vertraute weiter.
 - **Erweiterbar:** Die Struktur ist nicht auf drei Tage beschränkt: Es gibt `trips` (mit Tageszahl, Button ＋ bei den Tagen), eine datumsunabhängige Aktivitätenbibliothek (`activities`) und `plan_items` für die Einplanung. Weitere Reisen sind mit `create_trip` möglich.
 
 ## Update v2 (Status, Tage löschen, Ersteller)
 Einmalig im Supabase SQL Editor den Inhalt von `supabase/migration_v2.sql` ausführen (mehrfach ausführbar, keine Daten gehen verloren). Bestehende Einträge mit „Pausiert“ bleiben pausiert. Ohne die Migration zeigt die App einen Hinweis und deaktiviert nur Fertig, Ersteller-Anzeige und Tag löschen. Neue Projekte nutzen `supabase/schema.sql`, das die Migration enthält.
+
+## Update v3: Rollen und Einladungslinks
+**Einspielen:** Voraussetzung ist `migration_v2.sql`. Danach im Supabase SQL Editor den Inhalt von `supabase/migration_v3.sql` ausführen (mehrfach ausführbar, keine Plan-Daten gehen verloren). Dabei wird der erste Teilnehmer jeder Reise (der Ersteller) **Administrator**, alle anderen werden **Bearbeiter**. Der bisherige Einladungslink gilt weiter als Bearbeiter-Link. Ohne v3 zeigt die App einen Hinweis und verhält sich wie bisher.
+
+| Rolle | Darf |
+|---|---|
+| Administrator | Alles, dazu Einladungslinks (deaktivieren, erneuern), Teilnehmer (Rolle ändern, entfernen). Nur einer pro Reise, nicht per Link vergebbar. |
+| Bearbeiter | Aktivitäten hinzufügen, ändern, verschieben, löschen, Status, Tage, Rückgängig/Wiederholen |
+| Beobachter | Alles ansehen (Tage, Details, Status, Ersteller/Bearbeiter, Vorschläge), nichts ändern. Keine Bearbeiten-, Lösch-, Drag-and-drop- und Rückgängig-Funktionen. |
+
+**Links verwalten:** Oben „Zugang“ (oder Info → Zugang). Je Link: kopieren, deaktivieren, neu generieren. Ein deaktivierter oder ersetzter Link lässt niemanden mehr beitreten. Wer schon beigetreten ist, behält seinen Zugang, außer du setzt beim Deaktivieren/Erneuern den Haken „Auch bereits beigetretene sperren“. Einzelne Teilnehmer lassen sich in der Teilnehmerliste auf Bearbeiter oder Beobachter stellen oder entfernen. Eine Rollenänderung wirkt spätestens nach 30 Sekunden bzw. beim Wiederöffnen der App.
+
+**Sicherheit:** Die Links sind zufällige 32-stellige Tokens (neu erzeugte Links). Der Link-Code steht nicht in der Tabelle `trips`, sondern in `trip_invites`, die kein Teilnehmer direkt lesen kann. Auslesen und Verwalten geht nur über Funktionen, die den Administrator prüfen. Nach dem Beitritt steht kein Code in der Adresszeile. Ältere Links (12 Zeichen) kannst du mit „Neu generieren“ durch sichere ersetzen.
+
+**Administrator wiederherstellen:** Die Anmeldung ist anonym und an den Browser gebunden. Gehst du auf ein anderes Gerät oder löschst die Website-Daten, bist du dort nur Bearbeiter. Wiederherstellen im SQL Editor (`TRIP` = Reise-ID aus Table Editor → trips, `NEU` = deine neue User-ID aus Authentication → Users; zuerst über den Bearbeiter-Link auf dem neuen Gerät beitreten):
+```sql
+update public.trip_members set role = 'editor' where trip_id = 'TRIP' and role = 'admin';
+update public.trip_members set role = 'admin'  where trip_id = 'TRIP' and user_id = 'NEU';
+```
 
 ## Datenschutz-Hinweise
 - Adressen werden zum Geocoding an `nominatim.openstreetmap.org` gesendet, Kartenkacheln kommen von OpenStreetMap, Wetter von Open-Meteo, Bibliotheken (Leaflet, supabase-js) von jsDelivr.
@@ -104,4 +123,5 @@ Einmalig im Supabase SQL Editor den Inhalt von `supabase/migration_v2.sql` ausf�
 ## Bekannte Grenzen
 - Öffnungszeiten, Preise und Betriebsstatus (Tegelbergbahn, Marienbrücke, B17-Baustelle) sind Stand 17.–20.12.2026 aus öffentlichen Quellen. Vor Ort prüfen. Der Tegelbergbahn-Preis ist nicht hinterlegt, bitte in der Aktivität eintragen.
 - Die Fahrzeiten im Vorschlagsplan sind Schätzwerte.
+- Es gibt keine persönlichen Konten: Der Bearbeiter-Link gibt Schreibrechte an jeden, der ihn hat. Eine individuelle Benutzerverwaltung mit echter Anmeldung (E-Mail/Magic Link) wäre ein möglicher nächster Schritt.
 - Die Entfernungen auf Kacheln/Karte sind Luftlinie.

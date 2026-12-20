@@ -1,5 +1,5 @@
 // Einfacher Service Worker: Netzwerk zuerst, bei fehlender Verbindung die zuletzt geladene App-Hülle
-const CACHE = 'atp-shell-v2';
+const CACHE = 'atp-shell-v3';
 const SHELL = ['./', 'index.html', 'styles.css', 'config.js', 'manifest.webmanifest',
   'js/app.js', 'js/store.js', 'js/seed.js', 'js/util.js', 'js/weather.js', 'js/map.js', 'icons/icon.svg'];
 

@@ -340,3 +340,25 @@ dialog[open] ~ #toast { bottom: 24px; }
 /* Karte: Orte mit Löschen-Button auch auf schmalen Displays */
 .place { flex-wrap: wrap; }
 .place .grow { min-width: 160px; }
+
+/* ===== Rollen: Beobachtermodus, Zugangsverwaltung ===== */
+.role-badge { display: inline-block; margin-left: 8px; padding: 2px 9px; border-radius: 999px; font-size: .72rem; font-weight: 700; background: rgba(255,255,255,.18); color: #fff; vertical-align: middle; }
+body.ro .role-badge { background: #f3d68a; color: #5b4306; }
+.banner.info { background: #e3eefb; color: #1d3f6b; }
+body.ro .fab, body.ro .grip, body.ro .day-chip.add, body.ro .chip-del, body.ro #btn-undo, body.ro #btn-redo, body.ro .hist { display: none !important; }
+body.ro .free { cursor: default; border-style: dotted; }
+body.ro .block { cursor: pointer; }
+body.ro #day-note, body.ro #win-s, body.ro #win-e { background: #f3efe6; color: #555; }
+.acc { border: 1px solid var(--line); border-radius: 14px; padding: 12px; margin: 12px 0; background: #fff; }
+.acc h3 { margin: 0 0 6px; font-size: 1rem; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pill { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: .72rem; font-weight: 700; }
+.pill.on { background: #dff0e2; color: #1f5a2d; }
+.pill.off { background: #eee; color: #666; }
+.acc .input { width: 100%; margin: 6px 0; font-size: .82rem; }
+.acc .confirm { margin-top: 10px; padding: 10px; border-radius: 12px; background: #fff3d6; color: #5b4306; }
+.acc .confirm p { margin: 0 0 8px; }
+.chk { display: flex; gap: 8px; align-items: flex-start; font-size: .88rem; margin: 6px 0; }
+.members { list-style: none; margin: 0; padding: 0; }
+.members li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.members li:last-child { border: 0; }
+.members select { padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: #fff; }
