@@ -31,10 +31,10 @@ class LocalBackend {
   write(d) { localStorage.setItem(this.key, JSON.stringify(d)); }
   token() { return (uid() + uid()).replace(/-/g, '').slice(0, 32); }
   member(d) { return d && d.members.find(m => m.uid === this.me); }
-  need(d, admin) {
+  need(d, manage) {
     const m = this.member(d);
     if (!m) throw new Error('Kein Zugriff');
-    if (admin ? m.role !== 'admin' : m.role === 'viewer') throw new Error(admin ? 'Nur der Administrator darf das.' : 'Keine Berechtigung');
+    if (m.role === 'viewer') throw new Error(manage ? 'Nur Bearbeiter dürfen das.' : 'Keine Berechtigung');
     return m;
   }
   async init() {}
@@ -133,13 +133,13 @@ class LocalBackend {
   }
   async setMemberRole(_t, user, role) {
     const d = this.read(); this.need(d, true);
-    const m = d.members.find(x => x.uid === user && x.role !== 'admin');
+    const m = d.members.find(x => x.uid === user && x.role !== 'admin' && x.uid !== this.me);
     if (!m || !['editor', 'viewer'].includes(role)) throw new Error('Teilnehmer nicht gefunden oder Administrator.');
     m.role = role; this.write(d);
   }
   async removeMember(_t, user) {
     const d = this.read(); this.need(d, true);
-    if (!d.members.some(x => x.uid === user && x.role !== 'admin')) throw new Error('Teilnehmer nicht gefunden oder Administrator.');
+    if (!d.members.some(x => x.uid === user && x.role !== 'admin' && x.uid !== this.me)) throw new Error('Teilnehmer nicht gefunden oder Administrator.');
     d.members = d.members.filter(x => x.uid !== user); this.write(d);
   }
   subscribe(_tripId, h) {

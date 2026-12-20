@@ -1,5 +1,5 @@
 // Einfacher Service Worker: Netzwerk zuerst, bei fehlender Verbindung die zuletzt geladene App-Hülle
-const CACHE = 'atp-shell-v3';
+const CACHE = 'atp-shell-v4';
 const SHELL = ['./', 'index.html', 'styles.css', 'config.js', 'manifest.webmanifest',
   'js/app.js', 'js/store.js', 'js/seed.js', 'js/util.js', 'js/weather.js', 'js/map.js', 'icons/icon.svg'];
 
@@ -13,7 +13,7 @@ self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: 'no-cache' })       // immer beim Server nachfragen, damit Updates sofort ankommen
       .then(r => { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); return r; })
       .catch(() => caches.match(e.request).then(r => r || caches.match('index.html')))
   );

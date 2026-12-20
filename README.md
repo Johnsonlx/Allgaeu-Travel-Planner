@@ -52,10 +52,10 @@ Wichtig ist HTTPS (bei beiden automatisch). Ohne HTTPS funktionieren Service Wor
 
 ### 4. Gemeinsam nutzen
 1. Die veröffentlichte Adresse öffnen, Namen eingeben, **"Allgäu-Reise starten"** tippen. Die Reise wird mit Hotel, Anreise, Aktivitäten und einem entspannten Vorschlag vorbefüllt.
-2. Oben **"Zugang"** tippen (nur für den Administrator sichtbar) und je nach Wunsch den **Bearbeiter-Link** (darf mitplanen) oder den **Beobachter-Link** (nur ansehen) verschicken. Wer den Link öffnet und seinen Namen eingibt, sieht denselben Plan. Änderungen erscheinen sofort bei allen.
+2. Oben **"Zugang"** tippen (sichtbar für Bearbeiter, nie für Beobachter) und je nach Wunsch den **Bearbeiter-Link** (darf mitplanen) oder den **Beobachter-Link** (nur ansehen) verschicken. Wer den Link öffnet und seinen Namen eingibt, sieht denselben Plan. Änderungen erscheinen sofort bei allen.
 3. Optional auf dem Handy "Zum Home-Bildschirm hinzufügen" (iOS: Teilen-Menü, Android: Browser-Menü).
 
-Wer den Browser-Speicher löscht oder ein neues Gerät nutzt, öffnet einfach den Einladungslink erneut. **Achtung Administrator:** Die Administratorrolle hängt an der anonymen Anmeldung dieses Browsers. Auf einem anderen Gerät oder nach dem Löschen der Website-Daten bist du nur Bearbeiter. Siehe „Administrator wiederherstellen“ unten.
+Wer den Browser-Speicher löscht oder ein neues Gerät nutzt, öffnet einfach den Einladungslink erneut. 
 
 ## Lokal ausprobieren (ohne Supabase)
 
@@ -98,23 +98,21 @@ Mit leerer `config.js` läuft die App im **lokalen Testmodus**: alle Funktionen 
 Einmalig im Supabase SQL Editor den Inhalt von `supabase/migration_v2.sql` ausführen (mehrfach ausführbar, keine Daten gehen verloren). Bestehende Einträge mit „Pausiert“ bleiben pausiert. Ohne die Migration zeigt die App einen Hinweis und deaktiviert nur Fertig, Ersteller-Anzeige und Tag löschen. Neue Projekte nutzen `supabase/schema.sql`, das die Migration enthält.
 
 ## Update v3: Rollen und Einladungslinks
-**Einspielen:** Voraussetzung ist `migration_v2.sql`. Danach im Supabase SQL Editor den Inhalt von `supabase/migration_v3.sql` ausführen (mehrfach ausführbar, keine Plan-Daten gehen verloren). Dabei wird der erste Teilnehmer jeder Reise (der Ersteller) **Administrator**, alle anderen werden **Bearbeiter**. Der bisherige Einladungslink gilt weiter als Bearbeiter-Link. Ohne v3 zeigt die App einen Hinweis und verhält sich wie bisher.
+**Einspielen:** Voraussetzung ist `migration_v2.sql`. Danach im Supabase SQL Editor nacheinander `supabase/migration_v3.sql` und `supabase/migration_v4.sql` ausführen (mehrfach ausführbar, keine Plan-Daten gehen verloren). Dabei bekommt der erste Teilnehmer jeder Reise (der Ersteller) die geschützte Rolle „Ersteller“ (kann nicht entfernt oder herabgestuft werden), alle anderen werden **Bearbeiter**. Der bisherige Einladungslink gilt weiter als Bearbeiter-Link. Ohne v3 zeigt die App einen Hinweis und verhält sich wie bisher.
 
 | Rolle | Darf |
 |---|---|
-| Administrator | Alles, dazu Einladungslinks (deaktivieren, erneuern), Teilnehmer (Rolle ändern, entfernen). Nur einer pro Reise, nicht per Link vergebbar. |
-| Bearbeiter | Aktivitäten hinzufügen, ändern, verschieben, löschen, Status, Tage, Rückgängig/Wiederholen |
+| Ersteller | Wie Bearbeiter, kann aber nicht entfernt werden. Nur einer pro Reise, nicht per Link vergebbar. |
+| Bearbeiter | Aktivitäten hinzufügen, ändern, verschieben, löschen, Status, Tage, Rückgängig/Wiederholen, dazu Einladungslinks (deaktivieren, erneuern) und Teilnehmer verwalten |
 | Beobachter | Alles ansehen (Tage, Details, Status, Ersteller/Bearbeiter, Vorschläge), nichts ändern. Keine Bearbeiten-, Lösch-, Drag-and-drop- und Rückgängig-Funktionen. |
 
 **Links verwalten:** Oben „Zugang“ (oder Info → Zugang). Je Link: kopieren, deaktivieren, neu generieren. Ein deaktivierter oder ersetzter Link lässt niemanden mehr beitreten. Wer schon beigetreten ist, behält seinen Zugang, außer du setzt beim Deaktivieren/Erneuern den Haken „Auch bereits beigetretene sperren“. Einzelne Teilnehmer lassen sich in der Teilnehmerliste auf Bearbeiter oder Beobachter stellen oder entfernen. Eine Rollenänderung wirkt spätestens nach 30 Sekunden bzw. beim Wiederöffnen der App.
 
-**Sicherheit:** Die Links sind zufällige 32-stellige Tokens (neu erzeugte Links). Der Link-Code steht nicht in der Tabelle `trips`, sondern in `trip_invites`, die kein Teilnehmer direkt lesen kann. Auslesen und Verwalten geht nur über Funktionen, die den Administrator prüfen. Nach dem Beitritt steht kein Code in der Adresszeile. Ältere Links (12 Zeichen) kannst du mit „Neu generieren“ durch sichere ersetzen.
+**Sicherheit:** Die Links sind zufällige 32-stellige Tokens (neu erzeugte Links). Der Link-Code steht nicht in der Tabelle `trips`, sondern in `trip_invites`, die kein Teilnehmer direkt lesen kann. Auslesen und Verwalten geht nur über Funktionen, die die Bearbeiter-Rolle prüfen (Beobachter haben keinen Zugriff). Nach dem Beitritt steht kein Code in der Adresszeile. Ältere Links (12 Zeichen) kannst du mit „Neu generieren“ durch sichere ersetzen.
 
-**Administrator wiederherstellen:** Die Anmeldung ist anonym und an den Browser gebunden. Gehst du auf ein anderes Gerät oder löschst die Website-Daten, bist du dort nur Bearbeiter. Wiederherstellen im SQL Editor (`TRIP` = Reise-ID aus Table Editor → trips, `NEU` = deine neue User-ID aus Authentication → Users; zuerst über den Bearbeiter-Link auf dem neuen Gerät beitreten):
-```sql
-update public.trip_members set role = 'editor' where trip_id = 'TRIP' and role = 'admin';
-update public.trip_members set role = 'admin'  where trip_id = 'TRIP' and user_id = 'NEU';
-```
+**Kein Admin-Problem mehr:** Links und Teilnehmer kann jeder Bearbeiter verwalten, auch auf einem anderen Gerät. Bearbeiter können sich nicht selbst entfernen oder herabstufen und den Ersteller nicht anfassen.
+
+**Version prüfen:** Info → Reise → „App-Version“ muss „3.1 (Rollen)“ zeigen. Steht dort nichts oder gibt es nur einen Einladungslink, sind noch alte Dateien geladen (Dateien auf GitHub hochladen, Seite neu laden, notfalls Strg+F5).
 
 ## Datenschutz-Hinweise
 - Adressen werden zum Geocoding an `nominatim.openstreetmap.org` gesendet, Kartenkacheln kommen von OpenStreetMap, Wetter von Open-Meteo, Bibliotheken (Leaflet, supabase-js) von jsDelivr.

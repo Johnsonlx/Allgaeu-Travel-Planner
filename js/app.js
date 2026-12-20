@@ -131,9 +131,10 @@ const itemCost = (it, persons = ui.persons) => {
 };
 const imgOk = u => u && (/^https?:\/\//i.test(u) || /^data:image\//i.test(u));
 /* ---------- Rollen (serverseitig erzwungen; hier nur Oberfläche und Frühwarnung) ---------- */
-const ROLE = { admin: 'Administrator', editor: 'Bearbeiter', viewer: 'Beobachter' };
+const APP_VERSION = '3.1 (Rollen)';
+const ROLE = { admin: 'Ersteller', editor: 'Bearbeiter', viewer: 'Beobachter' };
 const RO = () => !store.canEdit;
-const canManage = () => store.isAdmin || !store.caps.roles;
+const canManage = () => store.canEdit;      // Links/Teilnehmer verwalten darf jeder Bearbeiter, nie ein Beobachter
 const can = () => { if (store.canEdit) return true; toast('Nur Lesen: Mit diesem Zugang kannst du nichts ändern.', 'err'); return false; };
 const fail = e => toast(e && e.message ? e.message : String(e), 'err');
 
@@ -295,7 +296,7 @@ function enter(viaLink) {
   store.onRevoked = () => {
     localStorage.removeItem('atp-trip');
     $('#app').hidden = true;
-    showGate('', 'Dein Zugang wurde vom Administrator beendet oder geändert. Mit einem gültigen Einladungslink kannst du erneut beitreten.');
+    showGate('', 'Dein Zugang wurde beendet oder geändert. Mit einem gültigen Einladungslink kannst du erneut beitreten.');
   };
   $('#boot').hidden = true; $('#gate').hidden = true; $('#app').hidden = false;
   const ds = days(), today = new Date().toISOString().slice(0, 10);
@@ -341,7 +342,7 @@ function renderHeader() {
   el.className = 'sync ' + st;
   $('#sync-text').textContent = st === 'live' ? 'Live synchronisiert' : st === 'local' ? 'Lokaler Testmodus' : 'Offline, verbinde neu …';
   document.body.classList.toggle('ro', RO());
-  const rb = $('#role-badge'); rb.hidden = !store.role || store.role === 'editor'; rb.textContent = store.role === 'viewer' ? '👁 Nur Lesen' : store.role === 'admin' ? '⭐ Admin' : '';
+  const rb = $('#role-badge'); rb.hidden = store.role !== 'viewer'; rb.textContent = store.role === 'viewer' ? '👁 Nur Lesen' : '';
   $('#btn-invite').hidden = !canManage();
   $('#btn-invite').textContent = store.caps.roles ? '🔗 Zugang' : '🔗 Einladen';
   $('#local-banner').hidden = store.mode !== 'local';
@@ -562,15 +563,15 @@ function renderInfo() {
     ${accessCard()}
     <div class="card"><h2>🕘 Letzte Änderungen</h2>
       ${S().log.length ? `<ul class="log">${S().log.slice(0, 30).map(l => `<li><b>${esc(l.by_name || '?')}</b> ${esc(l.text)} <span class="muted small">· ${ago(l.at)}</span></li>`).join('')}</ul>` : '<p class="muted">Noch keine Änderungen.</p>'}</div>
-    <div class="card"><h2>⚙️ Reise</h2><dl class="kv"><dt>Name</dt><dd>${esc(t.name)}</dd><dt>Tage</dt><dd>${t.num_days} ab ${dayShort(t.start_date)}</dd><dt>Datenbank</dt><dd>${store.mode === 'supabase' ? 'Supabase (Realtime)' : 'Lokal (Testmodus)'}</dd></dl></div>`;
+    <div class="card"><h2>⚙️ Reise</h2><dl class="kv"><dt>Name</dt><dd>${esc(t.name)}</dd><dt>Tage</dt><dd>${t.num_days} ab ${dayShort(t.start_date)}</dd><dt>Datenbank</dt><dd>${store.mode === 'supabase' ? 'Supabase (Realtime)' : 'Lokal (Testmodus)'}</dd><dt>App-Version</dt><dd>${APP_VERSION}${store.caps.roles ? '' : ' · Rollen-Update (v3) in der Datenbank fehlt'}</dd></dl></div>`;
 }
 function accessCard() {
   if (canManage()) return `<div class="card"><h2>🔗 Zugang & Einladungen</h2>
-      <p class="small muted">Du bist ${store.caps.roles ? 'Administrator' : 'Teilnehmer'}. ${store.caps.roles ? 'Hier verwaltest du den Bearbeiter-Link, den Beobachter-Link und die Teilnehmer.' : 'Einladungslink teilen:'}</p>
+      <p class="small muted">${store.caps.roles ? 'Hier verwaltest du den Bearbeiter-Link (mitplanen), den Beobachter-Link (nur ansehen) und die Teilnehmer.' : 'Einladungslink teilen:'}</p>
       <div class="row" style="margin-top:8px"><button class="btn sm" type="button" data-act="invite">${store.caps.roles ? 'Zugang verwalten' : 'Link teilen / kopieren'}</button></div></div>`;
   return `<div class="card"><h2>🔑 Dein Zugang</h2>
       <p><b>${ROLE[store.role] || '–'}</b></p>
-      <p class="small muted">${store.role === 'viewer' ? 'Du kannst den ganzen Plan ansehen, aber nichts ändern.' : 'Du kannst den Plan bearbeiten. Einladungslinks verwaltet nur der Administrator.'}</p></div>`;
+      <p class="small muted">${store.role === 'viewer' ? 'Du kannst den ganzen Plan ansehen, aber nichts ändern.' : 'Du kannst den Plan bearbeiten.'}</p></div>`;
 }
 
 /* ---------- Karte ---------- */
@@ -1014,7 +1015,7 @@ function openActForm(act, preset = {}) {
   });
 }
 
-/* ---------- Zugang verwalten (nur Administrator): Einladungslinks + Teilnehmer ---------- */
+/* ---------- Zugang verwalten (nur Bearbeiter): Einladungslinks + Teilnehmer ---------- */
 const inviteUrl = code => location.origin + location.pathname + '?trip=' + code;
 const copyText = async (text, input) => {
   try { await navigator.clipboard.writeText(text); }
@@ -1037,7 +1038,7 @@ function openAccess() {
     d => { d.querySelector('#inv-copy').onclick = () => copyText(link, d.querySelector('#inv')); });
   }
   let pend = null;                      // { role, kind: 'off' | 'new' } – Rückfrage läuft
-  sheet(`${head('🔗', 'Zugang & Einladungen', 'Nur du als Administrator siehst diesen Bereich')}<div id="acc-body"><p class="muted">Lade …</p></div>`, d => {
+  sheet(`${head('🔗', 'Zugang & Einladungen', 'Nur Bearbeiter sehen diesen Bereich')}<div id="acc-body"><p class="muted">Lade …</p></div>`, d => {
     const body = d.querySelector('#acc-body');
     const draw = async () => {
       let inv, mem;
@@ -1067,12 +1068,12 @@ function openAccess() {
         </section>`;
       };
       body.innerHTML = `
-        <p class="small muted">Die Rechte werden in der Datenbank geprüft: Beobachter können auch mit technischen Tricks nichts ändern. Wer den Bearbeiter-Link hat, kann den Plan bearbeiten, behandle ihn vertraulich.</p>
+        <p class="small muted">Die Rechte werden in der Datenbank geprüft: Beobachter können auch mit technischen Tricks nichts ändern. Wer den Bearbeiter-Link hat, kann den Plan bearbeiten und diesen Bereich sehen, behandle ihn vertraulich.</p>
         ${sec('editor')}${sec('viewer')}
         <section class="acc"><h3>👥 Teilnehmer <span class="pill on">${mem.length}</span></h3>
           <ul class="members">${mem.map(m => `<li data-uid="${esc(m.user_id)}">
             <span class="grow"><b>${esc(m.display_name || 'Ohne Namen')}</b>${m.is_me ? ' (du)' : ''}<br><span class="small muted">beigetreten ${stamp(m.joined_at)}</span></span>
-            ${m.role === 'admin' ? '<span class="pill on">Administrator</span>' :
+            ${m.role === 'admin' || m.is_me ? `<span class="pill on">${m.role === 'admin' ? 'Ersteller' : ROLE[m.role]}</span>` :
               `<select data-role-sel aria-label="Rolle von ${esc(m.display_name || 'Teilnehmer')}"><option value="editor" ${m.role === 'editor' ? 'selected' : ''}>Bearbeiter</option><option value="viewer" ${m.role === 'viewer' ? 'selected' : ''}>Beobachter</option></select>
                <button type="button" class="btn sm danger" data-kick>Entfernen</button>`}</li>`).join('')}</ul></section>
         ${store.mode === 'local' ? '<p class="banner warn small">Lokaler Testmodus: Jeder Browser-Tab zählt als eigene Person; die Links funktionieren nur in diesem Browser.</p>' : ''}`;
