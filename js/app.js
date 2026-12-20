@@ -789,9 +789,9 @@ async function planActivity(act, date, start, dur, opts = {}) {
 /* ---------- Auswahl: Aktivität einplanen (Tippen in freie Zeit / FAB) ---------- */
 function openPicker(date, start) {
   sheet(`${head('🗓️', 'Aktivität einplanen', `${dayLong(date)} · ${fmtTime(start)} Uhr`)}
+    <button type="button" class="btn secondary wide" id="pk-new" style="margin-bottom:10px">＋ Neue Aktivität erstellen</button>
     <div class="search"><input class="input" id="pk-q" type="search" placeholder="Suchen …"></div>
-    <div id="pk-list"></div>
-    <button type="button" class="btn secondary wide" id="pk-new" style="margin-top:10px">＋ Neue Aktivität erstellen</button>`,
+    <div id="pk-list"></div>`,
   d => {
     const list = () => {
       const q = d.querySelector('#pk-q').value.trim().toLowerCase();
