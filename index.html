@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f3d2b">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Allgäu">
+  <title>Allgäu Travel Planner</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="tab-plan">
+  <div id="boot" class="boot"><div class="boot-in">🏔️<p>Lade Reiseplaner …</p></div></div>
+
+  <div id="app" hidden>
+    <header class="top">
+      <div class="top-row">
+        <div class="brand">
+          <h1 id="trip-name">Allgäu Travel Planner</h1>
+          <span id="sync" class="sync" title="Synchronisierung"><i></i><span id="sync-text">…</span></span>
+        </div>
+        <div class="top-actions">
+          <button class="chip-btn" id="btn-invite" type="button">🔗 Einladen</button>
+          <button class="chip-btn" id="btn-user" type="button">👤 <span id="user-name"></span></button>
+        </div>
+      </div>
+      <div id="local-banner" class="banner warn" hidden>
+        Lokaler Testmodus: Daten bleiben nur in diesem Browser. Zum Synchronisieren Supabase in <code>config.js</code> eintragen (siehe README).
+      </div>
+    </header>
+
+    <main id="view">
+      <section id="pane-plan" class="pane"></section>
+      <section id="pane-lib" class="pane"></section>
+      <section id="pane-map" class="pane"></section>
+      <section id="pane-cost" class="pane"></section>
+      <section id="pane-info" class="pane"></section>
+    </main>
+
+    <nav class="tabs" aria-label="Hauptnavigation">
+      <button data-tab="plan"  type="button"><span>🗓️</span>Plan</button>
+      <button data-tab="lib"   type="button"><span>🧭</span>Ideen</button>
+      <button data-tab="map"   type="button"><span>🗺️</span>Karte</button>
+      <button data-tab="cost"  type="button"><span>💶</span>Kosten</button>
+      <button data-tab="info"  type="button"><span>ℹ️</span>Info</button>
+    </nav>
+  </div>
+
+  <div id="gate" class="gate" hidden></div>
+  <dialog id="sheet"></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script src="config.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
